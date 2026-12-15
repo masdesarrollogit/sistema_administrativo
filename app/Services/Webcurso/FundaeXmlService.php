@@ -3,6 +3,7 @@
 namespace App\Services\Webcurso;
 
 use App\Models\AccionFormativa;
+use App\Models\FinalizacionGrupo;
 use App\Models\GrupoFormativo;
 use SimpleXMLElement;
 
@@ -158,51 +159,109 @@ class FundaeXmlService
     }
 
     /**
-     * Generar XML de Finalización de Grupo Formativo (FGF).
+     * Generar XML de Finalización de Grupo Formativo (FGF) a partir de los borradores
+     * revisados en Bonificaciones. Valida contra el XSD oficial antes de devolverlo.
+     *
+     * @param  iterable<FinalizacionGrupo>  $finalizaciones
      */
-    public function generarXmlFinalizacionGrupo(array $grupoIds): string
+    public function generarXmlFinalizacionGrupo(iterable $finalizaciones): string
     {
-        $grupos = GrupoFormativo::whereIn('id', $grupoIds)
-            ->where('estado', 'completado')
-            ->with(['alumnos', 'accionFormativa', 'empresa'])
-            ->get();
-
-        $this->rechazarGruposExternos($grupos);
-
-        $xml = new SimpleXMLElement('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><grupos/>');
-
-        foreach ($grupos as $grupoFormativo) {
-            $grupo = $xml->addChild('grupo');
-            $grupo->addChild('idAccion', str_pad($grupoFormativo->accionFormativa->numero_accion, 5, '0', STR_PAD_LEFT));
-            $grupo->addChild('idGrupo', str_pad($grupoFormativo->id_grupo_fundae ?? $grupoFormativo->id, 5, '0', STR_PAD_LEFT));
-
-            $participantes = $grupo->addChild('participantes');
-            foreach ($grupoFormativo->alumnos as $alumno) {
-                $p = $participantes->addChild('participante');
-                $p->addChild('nif', $alumno->nif);
-                $p->addChild('N_TIPO_DOCUMENTO', 10);
-                $p->addChild('ERTE_RD_ley', 'false');
-                $p->addChild('email', $alumno->email ?? '');
-                $p->addChild('telefono', $alumno->telefono ?? '');
-                $p->addChild('discapacidad', 'false');
-                $p->addChild('afectadosTerrorismo', 'false');
-                $p->addChild('afectadosViolenciaGenero', 'false');
-                $p->addChild('categoriaprofesional', $alumno->categoria_profesional ?? 3);
-                $p->addChild('nivelestudios', $alumno->nivel_estudios ?? 4);
-                $p->addChild('DiplomaAcreditativo', 'N');
-                $p->addChild('fijoDiscontinuo', 'false');
-            }
-
-            $costesXml = $grupo->addChild('costes');
-            $coste = $costesXml->addChild('coste');
-            $coste->addChild('cifagrupada', $grupoFormativo->empresa->cif);
-            $coste->addChild('directos', '0');
-            $coste->addChild('indirectos', '0');
-            $coste->addChild('organizacion', '0');
-            $coste->addChild('salariales', '0');
+        $finalizaciones = collect($finalizaciones);
+        if ($finalizaciones->isEmpty()) {
+            throw new \InvalidArgumentException('No hay grupos para generar el XML de finalización.');
         }
 
-        return $this->formatXml($xml);
+        $externos = $finalizaciones->filter(fn (FinalizacionGrupo $f) => $f->grupoFormativo?->gestion_externa);
+        if ($externos->isNotEmpty()) {
+            throw new \InvalidArgumentException('Los grupos de gestión externa no se comunican a nuestra FUNDAE ('
+                . $externos->map->codigo->implode(', ') . ').');
+        }
+
+        $bool = fn ($v) => $v ? 'true' : 'false';
+        $xml = new SimpleXMLElement('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><grupos/>');
+
+        foreach ($finalizaciones as $fin) {
+            $fin->loadMissing(['participantes', 'costes']);
+
+            $grupo = $xml->addChild('grupo');
+            $grupo->addChild('idAccion', str_pad((string) $fin->numero_accion, 5, '0', STR_PAD_LEFT));
+            $grupo->addChild('idGrupo', str_pad((string) $fin->codigo_grupo, 5, '0', STR_PAD_LEFT));
+
+            // El orden de los elementos lo impone el XSD (xs:sequence)
+            // Solo los marcados para bonificar se comunican como finalizados
+            $participantes = $grupo->addChild('participantes');
+            foreach ($fin->participantes->where('bonificar', true) as $p) {
+                $px = $participantes->addChild('participante');
+                $px->addChild('nif', strtoupper($p->nif));
+                $px->addChild('N_TIPO_DOCUMENTO', (string) $p->tipo_documento);
+                $px->addChild('ERTE_RD_ley', $bool($p->erte));
+                $px->addChild('email', $this->xmlSafe(trim((string) $p->email)));
+                $px->addChild('telefono', (string) $p->telefono);
+                $px->addChild('discapacidad', $bool($p->discapacidad));
+                $px->addChild('afectadosTerrorismo', $bool($p->afectado_terrorismo));
+                $px->addChild('afectadosViolenciaGenero', $bool($p->afectado_violencia_genero));
+                $px->addChild('categoriaprofesional', (string) $p->categoria_profesional);
+                $px->addChild('nivelestudios', (string) $p->nivel_estudios);
+                $px->addChild('DiplomaAcreditativo', $p->diploma === 'S' ? 'S' : 'N');
+                $px->addChild('fijoDiscontinuo', $bool($p->fijo_discontinuo));
+            }
+
+            $costes = $grupo->addChild('costes');
+            foreach ($fin->costes as $c) {
+                $cx = $costes->addChild('coste');
+                $cx->addChild('cifagrupada', strtoupper((string) $c->cif));
+                $cx->addChild('directos', $this->decimalFundae($c->directos));
+                $cx->addChild('indirectos', $this->decimalFundae($c->indirectos));
+                $cx->addChild('organizacion', $this->decimalFundae($c->organizacion));
+                $cx->addChild('salariales', $this->decimalFundae($c->salariales));
+
+                if ($c->mes_periodo && (float) $c->importe_periodo > 0) {
+                    $periodo = $cx->addChild('periodos')->addChild('periodo');
+                    $periodo->addChild('mes', (string) $c->mes_periodo);
+                    $periodo->addChild('importe', $this->decimalFundae($c->importe_periodo));
+                }
+            }
+        }
+
+        $resultado = $this->formatXml($xml);
+        $this->validarContraXsd($resultado, config('fundae.xsd_finalizacion', storage_path('fundae/xsd/FinalizacionGrupo_Organizadora.xsd')));
+
+        return $resultado;
+    }
+
+    /** Decimal t_decimal del XSD: punto decimal, 2 cifras, sin separador de miles. */
+    protected function decimalFundae($valor): string
+    {
+        return number_format((float) $valor, 2, '.', '');
+    }
+
+    /**
+     * Valida un XML contra un XSD. Lanza RuntimeException con los errores de libxml.
+     */
+    public function validarContraXsd(string $xml, string $xsdPath): void
+    {
+        if (! is_file($xsdPath)) {
+            throw new \RuntimeException("No se encuentra el XSD: {$xsdPath}");
+        }
+
+        $previo = libxml_use_internal_errors(true);
+        libxml_clear_errors();
+
+        try {
+            $dom = new \DOMDocument();
+            $dom->loadXML($xml);
+
+            if (! $dom->schemaValidate($xsdPath)) {
+                $errores = collect(libxml_get_errors())
+                    ->map(fn ($e) => 'línea ' . $e->line . ': ' . trim($e->message))
+                    ->unique()->take(10)->implode(' | ');
+
+                throw new \RuntimeException('El XML no cumple el esquema FUNDAE: ' . $errores);
+            }
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previo);
+        }
     }
 
     protected function xmlSafe(?string $text): string

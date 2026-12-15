@@ -17,7 +17,9 @@ class MoodleMatriculaIndex extends Model
 
     protected $fillable = [
         'email',
+        'moodle_user_id',
         'moodle_course_id',
+        'grupos',
         'curso_fullname',
         'categoria_id',
         'curso_startdate',
@@ -27,7 +29,21 @@ class MoodleMatriculaIndex extends Model
         'capturado_en',
     ];
 
+    /** Grupos de Moodle del alumno en el curso, guardados como "|241/3|18/21|". */
+    public static function codificarGrupos(array $nombres): ?string
+    {
+        $nombres = array_values(array_filter(array_map(fn ($n) => trim((string) $n), $nombres)));
+
+        return $nombres ? mb_substr('|' . implode('|', $nombres) . '|', 0, 500) : null;
+    }
+
+    public function estaEnGrupo(string $codigo): bool
+    {
+        return str_contains((string) $this->grupos, '|' . $codigo . '|');
+    }
+
     protected $casts = [
+        'moodle_user_id'   => 'integer',
         'moodle_course_id' => 'integer',
         'categoria_id'     => 'integer',
         'curso_startdate'  => 'date',

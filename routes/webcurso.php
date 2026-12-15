@@ -17,6 +17,7 @@ use App\Livewire\Webcurso\EncuestasCalidadIndex;
 use App\Livewire\Webcurso\CursosSiguientesIndex;
 use App\Livewire\Webcurso\ReportesMoodleIndex;
 use App\Livewire\Webcurso\EncomiendaContratosIndex;
+use App\Livewire\Webcurso\BonificacionesIndex;
 use App\Livewire\Zoho\BooksIndex;
 use App\Http\Controllers\ZohoController;
 
@@ -62,6 +63,9 @@ Route::middleware(['auth', 'role:admin|SuperAdmin'])
 
         // Reportes Moodle (Fase 1: alumnos no conectados)
         Route::get('/reportes-moodle', ReportesMoodleIndex::class)->name('reportes-moodle');
+
+        // Bonificaciones: XML de Finalización de Grupo FUNDAE (participantes + costes)
+        Route::get('/bonificaciones', BonificacionesIndex::class)->name('bonificaciones');
 
         // Encuestas de Calidad FUNDAE (satisfacción del alumno)
         Route::get('/encuestas-calidad', EncuestasCalidadIndex::class)->name('encuestas-calidad');

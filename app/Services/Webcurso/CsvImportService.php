@@ -87,8 +87,10 @@ class CsvImportService
         $this->log('info', 'Archivo: ' . $archivo->getClientOriginalName());
 
         try {
-            DB::table($tabla)->truncate();
-            $this->log('info', 'Tabla grupos limpiada');
+            // UPSERT por "ID Código Grupo" de FUNDAE (antes se vaciaba la tabla): así se
+            // pueden importar por separado el XLS de grupos Válidos y el de Finalizados,
+            // y el estado de cada grupo se actualiza al reimportar (Bonificaciones).
+            $this->log('info', "Tabla {$tabla}: se actualizan los grupos por ID de FUNDAE (sin vaciar)");
 
             $filas = $this->leerFilas($archivo, [5, 6, 7, 8]);
             $this->log('info', 'Filas detectadas: ' . count($filas));
@@ -322,7 +324,11 @@ class CsvImportService
             'centro_gestor_plataforma' => $this->limpiarDato($data[17] ?? ''),
         ];
 
-        $modelo::create($datos);
+        if ($datos['grupo_id'] !== '') {
+            $modelo::updateOrCreate(['grupo_id' => $datos['grupo_id']], $datos);
+        } else {
+            $modelo::create($datos);
+        }
     }
 
     /**

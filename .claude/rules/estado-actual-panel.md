@@ -272,6 +272,15 @@ Dashboard `/webcurso/reportes-moodle` con **KPIs clicables** que abren cada Repo
 
 **Documentación detallada:** [`docs/reportes-moodle.md`](../../docs/reportes-moodle.md)
 
+### Bonificaciones — XML de Finalizacion de Grupo FUNDAE (desarrollado 2026-12-15)
+- Pantalla `/webcurso/bonificaciones` (`BonificacionesIndex`), entrada propia en el sidebar. Bandeja de grupos FUNDAE `Válido` con fin < hoy → borrador revisable → XML validado contra XSD (uno o lote) → comunicado
+- Servicio `FinalizacionGrupoService` (participantes, costes, validacion) + `FundaeXmlService::generarXmlFinalizacionGrupo()` reescrito (antes ponia costes a 0 y no se usaba)
+- Costes: 7,5 €/h × horas × participantes + 10 % organizacion, truncado al euro; cofinanciacion privada desde `empresas.cofinanciacion_privada_exigido` (fraccion 0,40) con salariales redondeados a 10 €; un periodo en el mes siguiente al fin
+- **Import de grupos pasa de TRUNCATE a UPSERT por `grupo_id`** (ID Código Grupo FUNDAE)
+- Moodle **solo por webservice**: participantes por el grupo `acción/grupo` del índice `moodle_matricula_index` (ahora guarda `moodle_user_id` y `grupos`) y diploma con las notas en vivo (`BonificacionMoodleResolver`, regla de Reportes: ≥50 + cuestionario final). En prod no hay lectura directa de la BD de Moodle
+- Bandeja: solo ejercicio en curso y solo grupos que NO están en Participantes bonificados (= faltan por bonificar)
+- Tablas `finalizaciones_grupo`, `finalizacion_grupo_participantes`, `finalizacion_grupo_costes`. Doc: [`docs/bonificaciones-fin-grupo.md`](../../docs/bonificaciones-fin-grupo.md)
+
 ### AlumnosIndex — filtros por fechas (desarrollado 2026-05-03)
 - Tres filtros nuevos en `/webcurso/alumnos`:
   - **Año del curso** (dropdown con años disponibles 2018-2026, generado dinámicamente)
@@ -618,7 +627,7 @@ Cuarta ruta de incorporación de alumnos al grupo formativo, alternativa al ingr
 
 1. **Integracion Zoho CRM** — sincronizacion de candidatos
 2. **Facturacion** — Zoho Books (iniciar con mocks)
-3. **Cierre de expediente FUNDAE** — generación de XML de finalización, comunicación al portal
+3. **Cierre de expediente FUNDAE** — XML de finalización HECHO (Bonificaciones, 2026-12-15); pendiente subida automática al portal
 4. **Reorganizacion de categorias Moodle** — Activos/tutor, Repasos, Desactualizados, Plantillas
 
 ---
