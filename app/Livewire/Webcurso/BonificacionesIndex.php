@@ -380,7 +380,7 @@ class BonificacionesIndex extends Component
 
     public function render(FinalizacionGrupoService $servicio)
     {
-        $hoy = now()->toDateString();
+        $hoy = $servicio->hoy()->toDateString();   // hora de España
 
         $q = Grupo::query()
             ->leftJoin('finalizaciones_grupo as f', 'f.grupo_fundae_id', '=', 'grupos.grupo_id')

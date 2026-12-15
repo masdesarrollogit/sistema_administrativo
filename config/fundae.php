@@ -17,5 +17,8 @@ return [
     // Los costes salariales se redondean hacia arriba a multiplos de este importe
     'redondeo_salariales' => (int) env('FUNDAE_REDONDEO_SALARIALES', 10),
 
+    // Zona horaria para decidir si un grupo ya terminó (la app trabaja en UTC)
+    'zona_horaria' => 'Europe/Madrid',
+
     'xsd_finalizacion' => storage_path('fundae/xsd/FinalizacionGrupo_Organizadora.xsd'),
 ];

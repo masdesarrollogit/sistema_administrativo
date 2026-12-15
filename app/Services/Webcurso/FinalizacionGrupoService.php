@@ -41,7 +41,7 @@ class FinalizacionGrupoService
      | Grupos pendientes
      * ------------------------------------------------------------------ */
 
-    /** Grupos FUNDAE en estado Valido cuya fecha de fin ya paso. */
+    /** Grupos FUNDAE en estado Valido que ya han terminado (su último día ya pasó en hora de España). */
     public function queryPendientes()
     {
         // Columnas calificadas: la bandeja hace JOIN con finalizaciones_grupo (que también tiene `estado`)
@@ -50,7 +50,7 @@ class FinalizacionGrupoService
             ->where('grupos.estado', 'Válido')
             ->whereNotNull('grupos.fin')
             ->whereDate('grupos.fin', '>=', $this->inicioEjercicio()->toDateString())
-            ->whereDate('grupos.fin', '<', now()->toDateString())
+            ->whereDate('grupos.fin', '<', $this->hoy()->toDateString())   // terminó su último día (hora de España)
             ->whereNotIn('grupos.grupo_id', $this->gruposYaBonificados());
     }
 
@@ -75,9 +75,18 @@ class FinalizacionGrupoService
      * tambien el ejercicio anterior, porque el boletin de diciembre se presenta en enero.
      * Asi quedan fuera restos antiguos de la tabla `grupos` (ej. un Valido de 2024).
      */
+    /**
+     * Fecha de hoy en hora de España. La app trabaja en UTC: entre las 00:00 y la 01:00/02:00
+     * de Madrid, now() seguiría devolviendo el día anterior y un grupo terminado "ayer" no saldría.
+     */
+    public function hoy(): CarbonInterface
+    {
+        return now()->setTimezone(config('fundae.zona_horaria', 'Europe/Madrid'))->startOfDay();
+    }
+
     public function inicioEjercicio(): CarbonInterface
     {
-        $hoy = now();
+        $hoy = $this->hoy();
 
         return $hoy->month === 1 ? $hoy->copy()->subYear()->startOfYear() : $hoy->copy()->startOfYear();
     }

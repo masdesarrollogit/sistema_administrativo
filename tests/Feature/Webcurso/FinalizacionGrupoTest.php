@@ -405,3 +405,16 @@ it('sin participantes encontrados calcula los costes con los participantes de FU
         ->assertSet('coste.importe_periodo', 495.0)
         ->assertSet('coste.salariales', 340.0);
 });
+
+it('un grupo aparece cuando su último día ya pasó en hora de España, aunque en UTC siga siendo ese día (caso 272/1)', function () {
+    // 16/12 a las 00:30 en Madrid = 15/12 23:30 UTC
+    \Carbon\Carbon::setTestNow(\Carbon\Carbon::parse('2026-12-15 23:30:00', 'UTC'));
+    grupoFundae(['grupo_id' => '872330', 'codigo_grupo_accion_formativa' => '272', 'codigo_grupo' => '1',
+        'inicio' => '2026-10-02', 'fin' => '2026-12-15']);
+    grupoFundae(['grupo_id' => '872331', 'codigo_grupo_accion_formativa' => '272', 'codigo_grupo' => '2',
+        'inicio' => '2026-10-02', 'fin' => '2026-12-16']);   // termina hoy en España: aún no
+
+    expect(servicio()->hoy()->toDateString())->toBe('2026-12-16')
+        ->and(servicio()->queryPendientes()->pluck('grupo_id')->all())->toBe(['872330']);
+    \Carbon\Carbon::setTestNow();
+});
