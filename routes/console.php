@@ -157,3 +157,14 @@ Schedule::command('encuestas-calidad:snapshot-moodle')
     ->onFailure(function () {
         \Log::error('Error al ejecutar el snapshot del índice de matrículas Moodle (encuestas de calidad)');
     });
+
+// Informes: progreso y resultado (aprobado / no aprobado) de los alumnos de Moodle,
+// por webservice. Después del índice de matrículas de las 03:30. Protegido por
+// informes_moodle.enabled.
+Schedule::command('informes:sincronizar')
+    ->dailyAt(config('informes_moodle.hora_sincronizacion', '04:15'))
+    ->timezone('Europe/Madrid')
+    ->withoutOverlapping()
+    ->onFailure(function () {
+        \Log::error('Error al sincronizar el módulo Informes (alumnos de Moodle por webservice)');
+    });

@@ -70,6 +70,7 @@ php artisan alumnos:enriquecer-cursos-legacy           # Rellena acción/grupo d
 php artisan alumnos:auditar-enriquecimiento-legacy     # Read-only: clasifica cursos legacy sin acción en 6 escalones. Flags: --year=YYYY --csv=path
 php artisan bonificados:enviar-email-saldo             # Cron mensual de email de saldo a participantes
 php artisan bonificados:enviar-email-saldo --dry-run   # Preview sin enviar
+php artisan informes:sincronizar                      # Informes: progreso y aprobado/no aprobado por webservice (--year, --empresa=CIF, --dry-run). Doc: docs/informes-alumnos-moodle.md
 ```
 
 ## Testing

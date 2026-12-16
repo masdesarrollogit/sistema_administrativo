@@ -272,6 +272,17 @@ Dashboard `/webcurso/reportes-moodle` con **KPIs clicables** que abren cada Repo
 
 **Documentación detallada:** [`docs/reportes-moodle.md`](../../docs/reportes-moodle.md)
 
+### Informes — progreso y resultado de los alumnos por empresa (desarrollado 2026-12-16)
+- Pantalla `/webcurso/informes` (`InformesIndex`), entrada propia **Informes** en el sidebar. **Solo webservice**: sirve en produccion, donde no hay lectura directa de la BD de Moodle
+- Fuente: indice `moodle_matricula_index` (ahora con `nombre`/`apellidos`) → tabla `informe_alumnos_moodle`, que rellena `informes:sincronizar` (diario 04:15, despues del indice de las 03:30)
+- Empresa y fechas por orden: matricula del Panel → grupo de Moodle `accion/grupo` en `grupos` FUNDAE → ficha del alumno → sin empresa
+- Estados: en curso (progreso %, nota, cuestionario, "nunca ha entrado") / finalizado (aprobado, no aprobado, sin dato) / pendiente / fechas desconocidas (nunca "no aprobado")
+- Aprobado via `BonificacionMoodleResolver` (≥50 + cuestionario final; si Moodle no responde, historial de Reportes). Un finalizado con resultado definitivo no se vuelve a consultar
+- KPIs clicables, filtros empresa/año/estado/curso/tutor, Excel interno, **PDF por empresa** y **PDF por alumno** (boton en cada fila: sus cursos del año + notas por actividad en vivo) para el cliente (dompdf, `InformesPdfController`)
+- **Todos los alumnos del Panel y de FUNDAE**, aunque no esten en Moodle: salen con el aviso `aviso_moodle` = `no_localizado` / `pendiente_matricular` (KPI «Sin datos de Moodle»). Se excluyen los grupos cancelados
+- **Alumnos de Aulasystem como referencia** (`plataforma='aulasystem'`, sin API): salen del Panel, de los participantes bonificados FUNDAE y de los grupos FUNDAE de acciones `a`. Llevan el aviso «Consultar en Aulasystem» y no aparecen en los PDF
+- Doc: [`docs/informes-alumnos-moodle.md`](../../docs/informes-alumnos-moodle.md). Tests: [`tests/Feature/Webcurso/InformesTest.php`](../../tests/Feature/Webcurso/InformesTest.php) (13)
+
 ### Bonificaciones — XML de Finalizacion de Grupo FUNDAE (desarrollado 2026-12-15)
 - Pantalla `/webcurso/bonificaciones` (`BonificacionesIndex`), entrada propia en el sidebar. Bandeja de grupos FUNDAE `Válido` con fin < hoy → borrador revisable → XML validado contra XSD (uno o lote) → comunicado
 - Servicio `FinalizacionGrupoService` (participantes, costes, validacion) + `FundaeXmlService::generarXmlFinalizacionGrupo()` reescrito (antes ponia costes a 0 y no se usaba)

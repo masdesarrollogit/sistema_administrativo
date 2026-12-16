@@ -82,8 +82,9 @@ class SnapshotMatriculasMoodle extends Command
             }
 
             try {
-                // id + groups: Bonificaciones los usa para saber quién estaba en cada grupo "acción/grupo"
-                $usuarios = $moodle->getEnrolledUsersBasic($courseId, ['id', 'email', 'lastcourseaccess', 'groups']);
+                // id + groups: Bonificaciones los usa para saber quién estaba en cada grupo "acción/grupo".
+                // firstname/lastname: Informes lista a alumnos que no tienen ficha en el Panel.
+                $usuarios = $moodle->getEnrolledUsersBasic($courseId, ['id', 'email', 'firstname', 'lastname', 'lastcourseaccess', 'groups']);
             } catch (\Throwable $e) {
                 $errores++;
                 $bar->advance();
@@ -113,6 +114,8 @@ class SnapshotMatriculasMoodle extends Command
                 $filas[] = [
                     'email'            => mb_substr($email, 0, 191),
                     'moodle_user_id'   => (int) ($u['id'] ?? 0) ?: null,
+                    'nombre'           => mb_substr(trim((string) ($u['firstname'] ?? '')), 0, 100) ?: null,
+                    'apellidos'        => mb_substr(trim((string) ($u['lastname'] ?? '')), 0, 150) ?: null,
                     'moodle_course_id' => $courseId,
                     'curso_fullname'   => $fullname,
                     'grupos'           => MoodleMatriculaIndex::codificarGrupos(array_column($u['groups'] ?? [], 'name')),

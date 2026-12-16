@@ -1,3 +1,6 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* Alpine: ocultar elementos hasta que Alpine los inicializa */
+[x-cloak] { display: none !important; }

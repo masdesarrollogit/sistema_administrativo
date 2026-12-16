@@ -18,6 +18,8 @@ class MoodleMatriculaIndex extends Model
     protected $fillable = [
         'email',
         'moodle_user_id',
+        'nombre',
+        'apellidos',
         'moodle_course_id',
         'grupos',
         'curso_fullname',
