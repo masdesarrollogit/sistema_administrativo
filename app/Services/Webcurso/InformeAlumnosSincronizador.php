@@ -333,6 +333,7 @@ class InformeAlumnosSincronizador
         });
 
         $previos = Informe::query()->whereIn('origen_clave', array_keys($filas))->get()->keyBy('origen_clave');
+        $paresUsados = [];   // "userId|courseId" ya guardados en esta pasada desde otra fuente
 
         foreach ($filas as $clave => $fila) {
             if ($cif && $fila['empresa_cif'] !== $cif) {
@@ -346,6 +347,19 @@ class InformeAlumnosSincronizador
             // Matrícula del Panel con usuario y curso de Moodle que no estaba en el índice
             // (p. ej. matriculada hoy): se piden sus notas igualmente.
             if ($fila['plataforma'] === Informe::PLATAFORMA_MOODLE && $fila['moodle_user_id'] && $fila['moodle_course_id']) {
+                // El mismo usuario y curso de Moodle ya está en el informe por otra vía (el índice u otra
+                // matrícula del Panel, p. ej. un reinicio en el mismo aula): no se duplica.
+                $par = $fila['moodle_user_id'].'|'.$fila['moodle_course_id'];
+                $yaEsta = isset($paresUsados[$par]) || Informe::query()
+                    ->where('moodle_user_id', $fila['moodle_user_id'])->where('moodle_course_id', $fila['moodle_course_id'])
+                    ->where(fn ($w) => $w->whereNull('origen_clave')->orWhere('origen_clave', '!=', $clave))
+                    ->exists();
+                if ($yaEsta) {
+                    unset($filas[$clave]);   // así se borra su fila antigua, si la tenía
+
+                    continue;
+                }
+                $paresUsados[$par] = true;
                 $fila['aviso_moodle'] = null;
                 $m = new MoodleMatriculaIndex(['moodle_user_id' => $fila['moodle_user_id'], 'moodle_course_id' => $fila['moodle_course_id']]);
                 $stats['consultas_moodle'] += $this->completarSeguimiento($fila, $m, $previos[$clave] ?? null);

@@ -400,3 +400,27 @@ it('lista los alumnos de Aulasystem como referencia, sin pedir nada a Moodle ni 
     $this->actingAs($user)->get(route('webcurso.informes.pdf', ['empresa' => 'A08000000', 'anio' => 2026]))->assertNotFound();
     $this->actingAs($user)->get(route('webcurso.informes.pdf.alumno', ['informe' => $aulas['grupo:81/3']->id]))->assertStatus(422);
 });
+
+it('no duplica al alumno que tiene dos matrículas del Panel en el mismo aula de Moodle (caso producción)', function () {
+    // El mismo alumno, mismo usuario (4502) y misma aula (252), en dos grupos del Panel: p. ej. un reinicio
+    $g1 = GrupoFormativo::factory()->create(['moodle_course_id' => 252, 'fecha_inicio' => '2026-11-01', 'fecha_fin' => '2026-11-30']);
+    $g2 = GrupoFormativo::factory()->create(['moodle_course_id' => 252, 'fecha_inicio' => '2026-12-11', 'fecha_fin' => '2026-12-31',
+        'empresa_id' => $g1->empresa_id, 'candidato_id' => $g1->candidato_id]);
+    $alumno = Alumno::factory()->create(['email' => 'sergio@example.com', 'empresa_id' => $g1->empresa_id]);
+    foreach ([$g1, $g2] as $g) {
+        GrupoFormativoAlumno::create(['grupo_formativo_id' => $g->id, 'alumno_id' => $alumno->id,
+            'moodle_user_id' => 4502, 'estado_moodle' => 'matriculado']);
+    }
+    // Pivot sin email coincidente en Moodle: las dos matrículas entran por la vía "fuera del índice"
+    informesFakeMoodle([4502 => [60.0, 8.0]], [4502 => [252 => 40.0]]);
+
+    informesSync();
+    informesSync();   // y repetir no rompe
+
+    expect(Informe::where('moodle_user_id', 4502)->where('moodle_course_id', 252)->count())->toBe(1);
+
+    // Y si además está en el índice de Moodle, tampoco
+    informesIndice('sergio@example.com', 4502, 252);
+    informesSync();
+    expect(Informe::where('moodle_user_id', 4502)->where('moodle_course_id', 252)->count())->toBe(1);
+});
