@@ -4,9 +4,9 @@ namespace App\Services\Webcurso;
 
 use App\Models\Alumno;
 use App\Models\Empresa;
+use App\Models\EmpresaAnterior;
 use App\Models\FinalizacionGrupoParticipante;
 use App\Models\Grupo;
-use App\Models\GrupoAnterior;
 use App\Models\GrupoFormativoAlumno;
 use App\Models\InformeAlumnoMoodle as Informe;
 use App\Models\MatriculaAutonoma;
@@ -17,19 +17,26 @@ use Modules\Moodle\Services\MoodleService;
 /**
  * Módulo Informes — rellena `informe_alumnos_moodle` SOLO por webservice de Moodle.
  *
+ * Manda Moodle: una fila por cada matrícula de alumno. El Panel y FUNDAE solo la completan.
+ *
  * 1. Matrículas: índice `moodle_matricula_index` (email → curso + grupos, incl. caducadas),
  *    que reconstruye cada noche `encuestas-calidad:snapshot-moodle`.
  * 2. Empresa y fechas de cada matrícula, por orden:
  *      a) la matrícula del Panel (grupo formativo o matrícula individual);
- *      b) el grupo de Moodle "acción/grupo" en los grupos importados de FUNDAE;
- *      c) la ficha del alumno por email (solo empresa);
- *      d) sin empresa; sin fechas.
+ *      b) su grupo de FUNDAE, según InformeCruceGrupos;
+ *      c) la ficha del alumno en el Panel (la que rellena la encomienda), por email, y si no
+ *         la tiene, el CIF de su ficha de Moodle (solo empresa);
+ *      d) fechas de la matrícula en Moodle, si el índice las tiene (MoodleFechasMatricula);
+ *      e) sin empresa; sin fechas → en curso o finalizado según siga activa en Moodle.
  * 3. Nota y resultado: BonificacionMoodleResolver (gradereport_user_get_grade_items en vivo;
  *    nota >= 50 Y cuestionario final; si Moodle no responde, historial de Reportes).
  * 4. Progreso % de los que están en curso: core_enrol_get_users_courses (una llamada por
  *    alumno, válida para todos sus cursos activos).
  *
  * Un finalizado con resultado definitivo (aprobado / no aprobado) no vuelve a consultarse.
+ *
+ * Aparte, con `aviso_moodle`, los grupos de FUNDAE con menos alumnos en Moodle que
+ * participantes («Posibles sin matricular»), y como referencia los alumnos de Aulasystem.
  */
 class InformeAlumnosSincronizador
 {
@@ -39,11 +46,11 @@ class InformeAlumnosSincronizador
     /** @var array<string, MatriculaAutonoma> */
     protected array $autonomas = [];
 
-    /** @var array<string, array> "acción/grupo" → grupo FUNDAE (cif, inicio, fin) */
-    protected array $gruposFundae = [];
-
     /** @var array<string, Empresa> CIF → empresa */
     protected array $empresas = [];
+
+    /** @var array<string, string> CIF → razón social del ejercicio anterior */
+    protected array $empresasAnteriores = [];
 
     /** @var array<string, Alumno> email → alumno */
     protected array $alumnos = [];
@@ -54,12 +61,13 @@ class InformeAlumnosSincronizador
     public function __construct(
         protected MoodleService $moodle,
         protected BonificacionMoodleResolver $resolver,
+        protected InformeCruceGrupos $cruce,
     ) {}
 
     /**
      * @param  int  $anio  Año cuyas matrículas se sincronizan (las en curso siempre entran).
      * @param  string|null  $cif  Solo las matrículas de esta empresa (botón "Actualizar ahora").
-     * @return array{revisadas:int, guardadas:int, consultas_moodle:int, borradas:int, en_curso:int, finalizadas:int}
+     * @return array{revisadas:int, guardadas:int, consultas_moodle:int, borradas:int, en_curso:int, finalizadas:int, sin_fechas:int, sin_empresa:int, nunca_entro:int, aulasystem:int, grupos_con_faltas:int, alumnos_que_faltan:int, vias:array<string,int>}
      */
     public function sincronizar(int $anio, ?string $cif = null, bool $dryRun = false): array
     {
@@ -67,15 +75,16 @@ class InformeAlumnosSincronizador
 
         $hoy = Carbon::now(config('informes_moodle.zona_horaria', 'Europe/Madrid'))->startOfDay();
         $cif = $cif ? mb_strtoupper(trim($cif)) : null;
+        $this->cruce->cruzar($hoy);
 
         $existentes = Informe::query()->where('plataforma', Informe::PLATAFORMA_MOODLE)->whereNull('origen_clave')
-            ->get(['id', 'moodle_user_id', 'moodle_course_id', 'estado', 'resultado', 'resultado_fuente', 'nota_total', 'cuestionario_final'])
+            ->get(['id', 'moodle_user_id', 'moodle_course_id', 'estado', 'resultado', 'resultado_fuente', 'nota_total', 'cuestionario_final', 'fecha_inicio'])
             ->keyBy(fn ($r) => $r->moodle_user_id.':'.$r->moodle_course_id);
 
-        $stats = ['revisadas' => 0, 'guardadas' => 0, 'consultas_moodle' => 0, 'borradas' => 0, 'en_curso' => 0, 'finalizadas' => 0, 'aulasystem' => 0, 'sin_moodle' => 0];
+        $stats = ['revisadas' => 0, 'guardadas' => 0, 'consultas_moodle' => 0, 'borradas' => 0, 'en_curso' => 0, 'finalizadas' => 0,
+            'sin_fechas' => 0, 'sin_empresa' => 0, 'nunca_entro' => 0, 'aulasystem' => 0, 'grupos_con_faltas' => 0, 'alumnos_que_faltan' => 0,
+            'vias' => $this->cruce->vias()];
         $vistas = [];
-        // Lo que ya salió de Moodle, para no repetirlo desde el Panel o FUNDAE
-        $enMoodle = ['pivot' => [], 'autonoma' => [], 'codigo' => [], 'nifcodigo' => []];
 
         $indice = MoodleMatriculaIndex::query()->whereNotNull('moodle_user_id')->orderBy('id')->cursor();
 
@@ -92,34 +101,23 @@ class InformeAlumnosSincronizador
                 continue;
             }
 
-            $fila['estado'] = $this->estado($fila['fecha_inicio'], $fila['fecha_fin'], $hoy);
+            $fila['estado'] = $this->estado($fila['fecha_inicio'], $fila['fecha_fin'], $hoy, $m->activa);
             if (! $this->tocaElAnio($fila, $anio, $hoy)) {
+                // Estaba guardada sin fechas como si fuera de este año y ahora se sabe que no lo es
+                $vieja = $existentes[$clave] ?? null;
+                if (! $dryRun && $anio === $hoy->year && $vieja && ! $vieja->fecha_inicio
+                    && ($fila['fecha_inicio'] || ! $fila['ultimo_acceso'])) {
+                    $stats['borradas'] += $vieja->delete() ? 1 : 0;
+                }
+
                 continue;
             }
-
-            if ($fila['_pivot_id']) {
-                $enMoodle['pivot'][$fila['_pivot_id']] = true;
-            }
-            if ($fila['_autonoma_id']) {
-                $enMoodle['autonoma'][$fila['_autonoma_id']] = true;
-            }
-            foreach (array_filter(explode('|', (string) $m->grupos)) as $cod) {
-                $enMoodle['codigo'][$cod] = ($enMoodle['codigo'][$cod] ?? 0) + 1;
-                if ($nif = $this->alumnos[$fila['email']]->nif ?? null) {
-                    $enMoodle['nifcodigo'][mb_strtoupper(trim($nif)).'|'.$cod] = true;
-                }
-            }
-            unset($fila['_autonoma_id']);
 
             $previo = $existentes[$clave] ?? null;
             $consultas = $this->completarSeguimiento($fila, $m, $previo);
             $stats['consultas_moodle'] += $consultas;
 
-            if ($fila['estado'] === Informe::ESTADO_EN_CURSO) {
-                $stats['en_curso']++;
-            } elseif ($fila['estado'] === Informe::ESTADO_FINALIZADO) {
-                $stats['finalizadas']++;
-            }
+            $this->contar($stats, $fila);
 
             if (! $dryRun) {
                 Informe::updateOrCreate(
@@ -140,42 +138,46 @@ class InformeAlumnosSincronizador
             }
         }
 
-        $this->sincronizarFueraDeMoodle($anio, $cif, $dryRun, $hoy, $stats, $enMoodle);
+        $this->sincronizarFueraDelIndice($anio, $cif, $dryRun, $hoy, $stats);
 
         return $stats;
     }
 
-    // ─── Matrículas que no están en Moodle: Aulasystem y grupos del Panel/FUNDAE ───
+    protected function contar(array &$stats, array $fila): void
+    {
+        $informe = new Informe($fila + ['plataforma' => Informe::PLATAFORMA_MOODLE]);
+        match ($fila['estado']) {
+            Informe::ESTADO_EN_CURSO => $stats['en_curso']++,
+            Informe::ESTADO_FINALIZADO => $stats['finalizadas']++,
+            Informe::ESTADO_SIN_FECHAS => $stats['sin_fechas']++,
+            default => null,
+        };
+        $stats['nunca_entro'] += $informe->nunca_entro ? 1 : 0;
+        $stats['sin_empresa'] += $fila['empresa_cif'] || $fila['empresa_nombre'] ? 0 : 1;
+    }
+
+    // ─── Lo que no está en el índice: matriculados hoy, Aulasystem y posibles sin matricular ───
 
     /**
-     * Completa el informe con TODOS los alumnos que el Panel o FUNDAE saben que hacen
-     * (o hicieron) un curso, aunque no aparezcan en el índice de Moodle:
-     *   - Acciones de Aulasystem (www.plataformateleformacion.com, sin API): plataforma
-     *     'aulasystem', solo como referencia para consultarlos allí.
-     *   - Acciones de Moodle que no se han localizado en Moodle: aviso 'no_localizado'
-     *     (o 'pendiente_matricular' si el Panel aún no los ha matriculado).
-     * Fuentes, por prioridad (sin repetir el mismo NIF en el mismo grupo acción/grupo, ni lo
-     * que ya salió de Moodle):
-     *   1. Matrículas del Panel: grupos formativos (no cancelados) y matrículas individuales.
-     *      Si tienen usuario y curso de Moodle se piden sus notas igualmente.
-     *   2. Participantes bonificados importados de FUNDAE.
-     *   3. Grupos FUNDAE del ejercicio importado sin participante identificado (WebCurso hace
-     *      un grupo por alumno, así que la denominación del grupo lleva el nombre del alumno).
+     * Completa el informe con lo que el índice de Moodle no puede traer (`origen_clave`):
+     *   - `pivot:` / `autonoma:` matriculados desde el Panel después de la última captura del
+     *     índice: son alumnos normales y se piden sus notas;
+     *   - `pivot:` / `autonoma:` / `fundae:` / `grupo:` de Aulasystem (sin API): referencia para
+     *     consultarlos allí;
+     *   - `falta:acción/grupo`: grupos de FUNDAE con menos alumnos en Moodle que participantes.
+     * Un grupo abierto en el Panel que no llegó a ejecutarse (no está en `grupos`) no sale.
      */
-    protected function sincronizarFueraDeMoodle(int $anio, ?string $cif, bool $dryRun, Carbon $hoy, array &$stats, array $enMoodle): void
+    protected function sincronizarFueraDelIndice(int $anio, ?string $cif, bool $dryRun, Carbon $hoy, array &$stats): void
     {
         $acciones = \App\Models\AccionFormativa::query()->get()->keyBy(fn ($a) => (string) (int) $a->numero_accion);
         $esAula = fn ($accion) => $accion?->codigo_plataforma === 'a';
 
         $filas = [];      // origen_clave => fila
-        $cubiertos = [];  // "NIF|acción/grupo" y "acción/grupo" ya representados fuera de Moodle
-
-        // ¿Esta matrícula ya salió del índice de Moodle?
-        $yaEnMoodle = fn (?string $nif, ?string $codigo) => $codigo
-            && (($nif && isset($enMoodle['nifcodigo'][$nif.'|'.$codigo])));
+        $cubiertos = [];  // Aulasystem: "NIF|acción/grupo" y "acción/grupo" ya representados
 
         $base = fn (array $f) => $f + [
-            'plataforma' => Informe::PLATAFORMA_MOODLE, 'aviso_moodle' => null, 'num_participantes' => null,
+            'plataforma' => Informe::PLATAFORMA_MOODLE, 'aviso_moodle' => null, 'aviso_detalle' => null,
+            'num_participantes' => null, 'num_en_moodle' => null,
             'moodle_user_id' => null, 'moodle_course_id' => null,
             'email' => null, 'nif' => null, 'nombre' => null, 'apellidos' => null, 'alumno_id' => null,
             'codigo_grupo' => null, 'tutor_nombre' => null, 'modalidad' => null,
@@ -185,120 +187,110 @@ class InformeAlumnosSincronizador
             'resultado' => null, 'resultado_fuente' => null,
             '_pivot_id' => null, '_grupo_formativo_id' => null,
         ];
-        $plataforma = fn (bool $aula, string $avisoMoodle) => $aula
-            ? ['plataforma' => Informe::PLATAFORMA_AULASYSTEM, 'aviso_moodle' => null]
-            : ['plataforma' => Informe::PLATAFORMA_MOODLE, 'aviso_moodle' => $avisoMoodle];
         $empresaPorCif = function (?string $c): array {
             $c = $c ? mb_strtoupper(trim($c)) : null;
             $e = $c ? ($this->empresas[$c] ?? null) : null;
 
             return ['empresa_id' => $e?->id, 'empresa_cif' => $c, 'empresa_nombre' => $e?->razon_social ?? $c];
         };
-        $nifs = collect($this->alumnos)->filter(fn ($a) => $a->nif)->keyBy(fn ($a) => mb_strtoupper(trim($a->nif)))->all();
 
         // 1a) Grupos formativos del Panel (no cancelados)
         GrupoFormativoAlumno::query()
             ->with(['alumno', 'grupoFormativo.accionFormativa', 'grupoFormativo.empresa', 'grupoFormativo.candidato.empresaExterna', 'grupoFormativo.tutor'])
             ->whereHas('grupoFormativo', fn ($q) => $q->where('estado', '!=', 'cancelado'))
             ->get()
-            ->each(function ($p) use (&$filas, &$cubiertos, $base, $plataforma, $esAula, $enMoodle, $yaEnMoodle) {
+            ->each(function ($p) use (&$filas, &$cubiertos, $base, $esAula) {
                 $g = $p->grupoFormativo;
                 $aula = $esAula($g->accionFormativa);
                 $codigo = $g->codigo_grupo_moodle;
                 $nif = $p->alumno?->nif ? mb_strtoupper(trim($p->alumno->nif)) : null;
-                if ($codigo) {
-                    $cubiertos[$codigo] = true;
-                    $cubiertos[$nif.'|'.$codigo] = true;
-                }
-                if (! $aula && (isset($enMoodle['pivot'][$p->id]) || $yaEnMoodle($nif, $codigo))) {
+
+                if ($aula) {
+                    if ($p->estado_moodle !== 'aulasystem' && ! $this->cruce->existeEnGrupos($codigo)) {
+                        return;   // grupo abierto que no se ejecutó
+                    }
+                    if ($codigo) {
+                        $cubiertos[$codigo] = true;
+                        $cubiertos[$nif.'|'.$codigo] = true;
+                    }
+                } elseif ($p->estado_moodle !== 'matriculado'
+                    || ! $this->cruce->esPosteriorAlIndice($p->moodle_user_id, $g->moodle_course_id, $p->updated_at)) {
                     return;
                 }
-                $matriculado = $p->moodle_user_id && $g->moodle_course_id;
-                $filas['pivot:'.$p->id] = $base(array_merge($plataforma($aula,
-                    $p->estado_moodle === 'matriculado' || $matriculado ? Informe::AVISO_NO_LOCALIZADO : Informe::AVISO_PENDIENTE_MATRICULAR), [
-                        'origen_clave' => 'pivot:'.$p->id,
-                        'moodle_user_id' => $aula ? null : $p->moodle_user_id,
-                        'moodle_course_id' => $aula ? null : $g->moodle_course_id,
-                        'email' => $p->alumno?->email ? mb_strtolower(trim($p->alumno->email)) : null,
-                        'nif' => $nif, 'nombre' => $p->alumno?->nombre,
-                        'apellidos' => $p->alumno ? trim($p->alumno->apellido1.' '.$p->alumno->apellido2) : null,
-                        'alumno_id' => $p->alumno_id,
-                        'curso_nombre' => $g->accionFormativa?->denominacion,
-                        'codigo_grupo' => $codigo,
-                        'tutor_nombre' => $g->tutor ? trim($g->tutor->nombre.' '.$g->tutor->apellido1) : null,
-                        'modalidad' => $g->gestion_externa ? 'externo' : 'bonificado',
-                        'empresa_id' => $g->empresa_id,
-                        'empresa_cif' => $g->empresa_cif ? mb_strtoupper(trim($g->empresa_cif)) : null,
-                        'empresa_nombre' => $g->empresa_nombre, 'empresa_origen' => 'panel',
-                        'fecha_inicio' => $g->fecha_inicio, 'fecha_fin' => $g->fecha_fin, 'fechas_origen' => $g->fecha_inicio ? 'panel' : null,
-                        '_pivot_id' => $p->id, '_grupo_formativo_id' => $g->id,
-                    ]));
+
+                $filas['pivot:'.$p->id] = $base([
+                    'plataforma' => $aula ? Informe::PLATAFORMA_AULASYSTEM : Informe::PLATAFORMA_MOODLE,
+                    'origen_clave' => 'pivot:'.$p->id,
+                    'moodle_user_id' => $aula ? null : $p->moodle_user_id,
+                    'moodle_course_id' => $aula ? null : $g->moodle_course_id,
+                    'email' => $p->alumno?->email ? mb_strtolower(trim($p->alumno->email)) : null,
+                    'nif' => $nif, 'nombre' => $p->alumno?->nombre,
+                    'apellidos' => $p->alumno ? trim($p->alumno->apellido1.' '.$p->alumno->apellido2) : null,
+                    'alumno_id' => $p->alumno_id,
+                    'curso_nombre' => $g->accionFormativa?->denominacion,
+                    'codigo_grupo' => $codigo,
+                    'tutor_nombre' => $g->tutor ? trim($g->tutor->nombre.' '.$g->tutor->apellido1) : null,
+                    'modalidad' => $g->gestion_externa ? 'externo' : 'bonificado',
+                    'empresa_id' => $g->empresa_id,
+                    'empresa_cif' => $g->empresa_cif ? mb_strtoupper(trim($g->empresa_cif)) : null,
+                    'empresa_nombre' => $g->empresa_nombre, 'empresa_origen' => 'panel',
+                    'fecha_inicio' => $g->fecha_inicio, 'fecha_fin' => $g->fecha_fin, 'fechas_origen' => $g->fecha_inicio ? 'panel' : null,
+                    '_pivot_id' => $p->id, '_grupo_formativo_id' => $g->id,
+                ]);
             });
 
         // 1b) Matrículas individuales del Panel (autónomos 2x1 / particulares)
-        MatriculaAutonoma::query()->with(['alumno', 'accionFormativa', 'empresa', 'tutor'])->get()
-            ->each(function ($a) use (&$filas, $base, $plataforma, $esAula, $enMoodle) {
+        MatriculaAutonoma::query()->with(['alumno', 'accionFormativa', 'empresa', 'tutor'])->where('estado', 'matriculado')->get()
+            ->each(function ($a) use (&$filas, $base, $esAula) {
                 $aula = $esAula($a->accionFormativa);
-                if (! $aula && isset($enMoodle['autonoma'][$a->id])) {
+                if (! $aula && ! $this->cruce->esPosteriorAlIndice($a->moodle_user_id, $a->moodle_course_id, $a->updated_at)) {
                     return;
                 }
-                $filas['autonoma:'.$a->id] = $base(array_merge($plataforma($aula,
-                    $a->estado === 'matriculado' ? Informe::AVISO_NO_LOCALIZADO : Informe::AVISO_PENDIENTE_MATRICULAR), [
-                        'origen_clave' => 'autonoma:'.$a->id,
-                        'moodle_user_id' => $aula ? null : $a->moodle_user_id,
-                        'moodle_course_id' => $aula ? null : $a->moodle_course_id,
-                        'email' => $a->alumno?->email ? mb_strtolower(trim($a->alumno->email)) : null,
-                        'nif' => $a->alumno?->nif, 'nombre' => $a->alumno?->nombre,
-                        'apellidos' => $a->alumno ? trim($a->alumno->apellido1.' '.$a->alumno->apellido2) : null,
-                        'alumno_id' => $a->alumno_id,
-                        'curso_nombre' => $a->accionFormativa?->denominacion,
-                        'tutor_nombre' => $a->tutor ? trim($a->tutor->nombre.' '.$a->tutor->apellido1) : null,
-                        'modalidad' => $a->tipoMatricula(),
-                        'empresa_id' => $a->empresa_id,
-                        'empresa_cif' => $a->empresa?->cif ? mb_strtoupper(trim($a->empresa->cif)) : null,
-                        'empresa_nombre' => $a->empresa?->razon_social ?? ($a->alumno?->empresa_texto ?: null),
-                        'empresa_origen' => ($a->empresa_id || $a->alumno?->empresa_texto) ? 'panel' : null,
-                        'fecha_inicio' => $a->fecha_inicio, 'fecha_fin' => $a->fecha_fin,
-                        'fechas_origen' => $a->fecha_inicio ? 'panel' : null,
-                    ]));
+                $filas['autonoma:'.$a->id] = $base([
+                    'plataforma' => $aula ? Informe::PLATAFORMA_AULASYSTEM : Informe::PLATAFORMA_MOODLE,
+                    'origen_clave' => 'autonoma:'.$a->id,
+                    'moodle_user_id' => $aula ? null : $a->moodle_user_id,
+                    'moodle_course_id' => $aula ? null : $a->moodle_course_id,
+                    'email' => $a->alumno?->email ? mb_strtolower(trim($a->alumno->email)) : null,
+                    'nif' => $a->alumno?->nif, 'nombre' => $a->alumno?->nombre,
+                    'apellidos' => $a->alumno ? trim($a->alumno->apellido1.' '.$a->alumno->apellido2) : null,
+                    'alumno_id' => $a->alumno_id,
+                    'curso_nombre' => $a->accionFormativa?->denominacion,
+                    'tutor_nombre' => $a->tutor ? trim($a->tutor->nombre.' '.$a->tutor->apellido1) : null,
+                    'modalidad' => $a->tipoMatricula(),
+                    'empresa_id' => $a->empresa_id,
+                    'empresa_cif' => $a->empresa?->cif ? mb_strtoupper(trim($a->empresa->cif)) : null,
+                    'empresa_nombre' => $a->empresa?->razon_social ?? ($a->alumno?->empresa_texto ?: null),
+                    'empresa_origen' => ($a->empresa_id || $a->alumno?->empresa_texto) ? 'panel' : null,
+                    'fecha_inicio' => $a->fecha_inicio, 'fecha_fin' => $a->fecha_fin,
+                    'fechas_origen' => $a->fecha_inicio ? 'panel' : null,
+                ]);
             });
 
-        // 2) Participantes bonificados FUNDAE: id_codigo_grupo "(107459) 241/3"
-        $participantes = \App\Models\ParticipanteBonificado::query()->get()
-            ->map(function ($p) {
-                if (! preg_match('/\)\s*(\d+)\s*\/\s*(\d+)/', (string) $p->id_codigo_grupo, $m)) {
-                    return null;
-                }
-                $p->setAttribute('_accion', (string) (int) $m[1]);
-                $p->setAttribute('_codigo', (int) $m[1].'/'.(int) $m[2]);
-
-                return $p;
-            })->filter();
-        $porCodigo = $participantes->countBy('_codigo');
-
-        foreach ($participantes as $p) {
-            $codigo = $p->_codigo;
-            $accion = $acciones[$p->_accion] ?? null;
-            $aula = $esAula($accion);
+        // 2) Aulasystem: participantes bonificados FUNDAE, id_codigo_grupo "(107459) 241/3"
+        $nifs = collect($this->alumnos)->filter(fn ($a) => $a->nif)->keyBy(fn ($a) => mb_strtoupper(trim($a->nif)))->all();
+        foreach (\App\Models\ParticipanteBonificado::query()->get() as $p) {
+            if (! preg_match('/\)\s*(\d+)\s*\/\s*(\d+)/', (string) $p->id_codigo_grupo, $x)) {
+                continue;
+            }
+            $accion = $acciones[(string) (int) $x[1]] ?? null;
+            $codigo = (int) $x[1].'/'.(int) $x[2];
             $nif = mb_strtoupper(trim((string) $p->nif_participante));
-            if (isset($cubiertos[$nif.'|'.$codigo])) {
+            if (! $esAula($accion) || isset($cubiertos[$nif.'|'.$codigo])) {
                 continue;
             }
             $cubiertos[$codigo] = true;
             $cubiertos[$nif.'|'.$codigo] = true;
-            // Ya en Moodle: por NIF, o porque Moodle tiene a todos los alumnos de ese grupo
-            if (! $aula && ($yaEnMoodle($nif, $codigo) || ($enMoodle['codigo'][$codigo] ?? 0) >= $porCodigo[$codigo])) {
-                continue;
-            }
             $alumno = $nifs[$nif] ?? null;
-            $filas['fundae:'.$nif.':'.$codigo] = $base(array_merge($plataforma($aula, Informe::AVISO_NO_LOCALIZADO), [
+            $filas['fundae:'.$nif.':'.$codigo] = $base(array_merge([
+                'plataforma' => Informe::PLATAFORMA_AULASYSTEM,
                 'origen_clave' => 'fundae:'.$nif.':'.$codigo,
                 'email' => $alumno?->email ? mb_strtolower(trim($alumno->email)) : null,
                 'nif' => $nif,
                 'nombre' => $alumno?->nombre ?? \Illuminate\Support\Str::title(mb_strtolower((string) $p->nombre)),
                 'apellidos' => $alumno ? trim($alumno->apellido1.' '.$alumno->apellido2) : null,
                 'alumno_id' => $alumno?->id,
-                'curso_nombre' => $accion?->denominacion ?? 'Acción formativa '.$p->_accion,
+                'curso_nombre' => $accion->denominacion,
                 'codigo_grupo' => $codigo, 'modalidad' => 'fundae',
                 'empresa_origen' => $p->cif ? 'grupo_fundae' : null,
                 'fecha_inicio' => $p->fecha_inicio, 'fecha_fin' => $p->fecha_fin,
@@ -306,31 +298,43 @@ class InformeAlumnosSincronizador
             ], $empresaPorCif($p->cif)));
         }
 
-        // 3) Grupos FUNDAE del ejercicio importado sin participante identificado
-        Grupo::query()->whereNotNull('codigo_grupo')->get()->each(function ($g) use (&$filas, &$cubiertos, $acciones, $base, $plataforma, $esAula, $empresaPorCif, $enMoodle) {
-            $numAccion = (string) (int) $g->codigo_grupo_accion_formativa;
-            $codigo = $numAccion.'/'.(int) $g->codigo_grupo;
-            if (isset($cubiertos[$codigo])) {
-                return;
-            }
-            $accion = $acciones[$numAccion] ?? null;
-            $aula = $esAula($accion);
-            if (! $aula && isset($enMoodle['codigo'][$codigo])) {
-                return;
+        $deGrupo = fn (Grupo $g, string $codigo, $accion) => array_merge([
+            'curso_nombre' => $accion?->denominacion ?? 'Acción formativa '.(int) $g->codigo_grupo_accion_formativa,
+            'codigo_grupo' => $codigo, 'modalidad' => 'fundae',
+            'empresa_origen' => $g->cif ? 'grupo_fundae' : null,
+            'fecha_inicio' => $g->inicio, 'fecha_fin' => $g->fin,
+            'fechas_origen' => $g->inicio ? 'grupo_fundae' : null,
+        ], $empresaPorCif($g->cif));
+
+        // 3) Aulasystem: grupos FUNDAE sin participante identificado
+        foreach (Grupo::query()->whereNotNull('codigo_grupo')->get() as $g) {
+            $accion = $acciones[(string) (int) $g->codigo_grupo_accion_formativa] ?? null;
+            $codigo = (int) $g->codigo_grupo_accion_formativa.'/'.(int) $g->codigo_grupo;
+            if (! $esAula($accion) || isset($cubiertos[$codigo])) {
+                continue;
             }
             $cubiertos[$codigo] = true;
-            $filas['grupo:'.$codigo] = $base(array_merge($plataforma($aula, Informe::AVISO_NO_LOCALIZADO), [
+            $filas['grupo:'.$codigo] = $base($deGrupo($g, $codigo, $accion) + [
+                'plataforma' => Informe::PLATAFORMA_AULASYSTEM,
                 'origen_clave' => 'grupo:'.$codigo,
                 // Sin participante: la denominación ("CIF EMPRESA ALUMNO CURSO 40h T1D") identifica al alumno
-                'nombre' => $this->alumnoDeDenominacion((string) $g->denominacion, (string) $accion?->denominacion_limpia),
-                'curso_nombre' => $accion?->denominacion ?? 'Acción formativa '.$numAccion,
-                'codigo_grupo' => $codigo, 'modalidad' => 'fundae',
+                'nombre' => $this->alumnoDeDenominacion((string) $g->denominacion, (string) $accion->denominacion_limpia),
                 'num_participantes' => (int) $g->numero_participantes > 1 ? (int) $g->numero_participantes : null,
-                'empresa_origen' => $g->cif ? 'grupo_fundae' : null,
-                'fecha_inicio' => $g->inicio, 'fecha_fin' => $g->fin,
-                'fechas_origen' => $g->inicio ? 'grupo_fundae' : null,
-            ], $empresaPorCif($g->cif)));
-        });
+            ]);
+        }
+
+        // 4) Posibles sin matricular: una fila por grupo
+        foreach ($this->cruce->faltas() as $f) {
+            $g = $f['grupo'];
+            $filas['falta:'.$f['codigo']] = $base($deGrupo($g, $f['codigo'], $f['accion']) + [
+                'origen_clave' => 'falta:'.$f['codigo'],
+                'aviso_moodle' => Informe::AVISO_SIN_MATRICULAR,
+                'nombre' => $this->alumnoDeDenominacion((string) $g->denominacion, (string) $f['accion']?->denominacion_limpia),
+                'num_participantes' => $f['participantes'],
+                'num_en_moodle' => count($f['encontrados']),
+                'aviso_detalle' => ['encontrados' => $f['encontrados'], 'faltan' => $f['faltan']],
+            ]);
+        }
 
         $previos = Informe::query()->whereIn('origen_clave', array_keys($filas))->get()->keyBy('origen_clave');
         $paresUsados = [];   // "userId|courseId" ya guardados en esta pasada desde otra fuente
@@ -360,7 +364,6 @@ class InformeAlumnosSincronizador
                     continue;
                 }
                 $paresUsados[$par] = true;
-                $fila['aviso_moodle'] = null;
                 $m = new MoodleMatriculaIndex(['moodle_user_id' => $fila['moodle_user_id'], 'moodle_course_id' => $fila['moodle_course_id']]);
                 $stats['consultas_moodle'] += $this->completarSeguimiento($fila, $m, $previos[$clave] ?? null);
             } else {
@@ -369,13 +372,12 @@ class InformeAlumnosSincronizador
 
             if ($fila['plataforma'] === Informe::PLATAFORMA_AULASYSTEM) {
                 $stats['aulasystem']++;
+            } elseif ($fila['aviso_moodle']) {
+                $stats['grupos_con_faltas']++;
+                $stats['alumnos_que_faltan'] += $fila['num_participantes'] - $fila['num_en_moodle'];
             } else {
-                $stats['sin_moodle']++;
-                if ($fila['estado'] === Informe::ESTADO_EN_CURSO) {
-                    $stats['en_curso']++;
-                } elseif ($fila['estado'] === Informe::ESTADO_FINALIZADO) {
-                    $stats['finalizadas']++;
-                }
+                $stats['guardadas']++;
+                $this->contar($stats, $fila);
             }
 
             if (! $dryRun) {
@@ -383,8 +385,9 @@ class InformeAlumnosSincronizador
             }
         }
 
-        // Lo que ya no está en ninguna fuente (o ya salió de Moodle) se borra (solo en una pasada completa)
-        if (! $cif && ! $dryRun) {
+        // Lo que ya no sale de ninguna fuente se borra. $filas se calcula siempre entero, así que
+        // también vale con una empresa filtrada.
+        if (! $dryRun) {
             $stats['borradas'] += Informe::whereNotNull('origen_clave')
                 ->whereNotIn('origen_clave', array_keys($filas))->delete();
         }
@@ -413,18 +416,25 @@ class InformeAlumnosSincronizador
 
     protected function cargarReferencias(): void
     {
+        $hoy = Carbon::now(config('informes_moodle.zona_horaria', 'Europe/Madrid'))->toDateString();
         $this->pivots = [];
         GrupoFormativoAlumno::query()
             ->with(['alumno', 'grupoFormativo.empresa', 'grupoFormativo.candidato.empresaExterna', 'grupoFormativo.tutor'])
             ->whereHas('grupoFormativo', fn ($q) => $q->whereNotNull('moodle_course_id'))
             ->get()
+            // Varios grupos en la misma aula: se queda el último, el más reciente ya empezado
+            ->sortBy(fn ($p) => [
+                $p->grupoFormativo->estado !== 'cancelado',
+                $p->grupoFormativo->fecha_inicio?->toDateString() <= $hoy,
+                (string) $p->grupoFormativo->fecha_inicio?->toDateString(),
+            ])
             ->each(function ($p) {
                 $cid = (int) $p->grupoFormativo->moodle_course_id;
                 if ($p->moodle_user_id) {
                     $this->pivots[$p->moodle_user_id.':'.$cid] = $p;
                 }
                 if ($email = mb_strtolower(trim((string) $p->alumno?->email))) {
-                    $this->pivots['e:'.$email.':'.$cid] ??= $p;
+                    $this->pivots['e:'.$email.':'.$cid] = $p;
                 }
             });
 
@@ -443,21 +453,11 @@ class InformeAlumnosSincronizador
                 }
             });
 
-        // Grupos FUNDAE: el ejercicio en curso tiene prioridad sobre el anterior.
-        $this->gruposFundae = [];
-        foreach ([GrupoAnterior::class, Grupo::class] as $modelo) {
-            $modelo::query()
-                ->whereNotNull('codigo_grupo')->whereNotNull('codigo_grupo_accion_formativa')
-                ->get(['codigo_grupo', 'codigo_grupo_accion_formativa', 'cif', 'inicio', 'fin'])
-                ->each(function ($g) {
-                    $codigo = trim($g->codigo_grupo_accion_formativa).'/'.trim($g->codigo_grupo);
-                    $this->gruposFundae[$codigo] = ['cif' => $g->cif ? mb_strtoupper(trim($g->cif)) : null,
-                        'inicio' => $g->inicio, 'fin' => $g->fin];
-                });
-        }
-
         $this->empresas = Empresa::query()->whereNotNull('cif')->get(['id', 'cif', 'razon_social'])
             ->keyBy(fn ($e) => mb_strtoupper(trim($e->cif)))->all();
+
+        $this->empresasAnteriores = EmpresaAnterior::query()->whereNotNull('cif')->pluck('razon_social', 'cif')
+            ->mapWithKeys(fn ($nombre, $cif) => [mb_strtoupper(trim($cif)) => $nombre])->all();
 
         $this->alumnos = Alumno::query()->with('empresa')->whereNotNull('email')->get()
             ->keyBy(fn ($a) => mb_strtolower(trim($a->email)))->all();
@@ -479,7 +479,7 @@ class InformeAlumnosSincronizador
             'apellidos' => $m->apellidos ?? ($alumno ? trim($alumno->apellido1.' '.$alumno->apellido2) : null),
             'alumno_id' => $alumno?->id,
             'curso_nombre' => $m->curso_fullname,
-            'codigo_grupo' => $grupos[0] ?? null,
+            'codigo_grupo' => $grupos ? (InformeCruceGrupos::normalizarCodigo($grupos[0]) ?? $grupos[0]) : null,
             'tutor_nombre' => $m->tutor_label,
             'modalidad' => null,
             'empresa_id' => null,
@@ -497,6 +497,14 @@ class InformeAlumnosSincronizador
 
         // a) Matrícula del Panel
         $pivot = $this->pivots[$m->moodle_user_id.':'.$cid] ?? $this->pivots['e:'.$email.':'.$cid] ?? null;
+        $grupo = $this->cruce->grupoDe((int) $m->moodle_user_id, $cid);
+
+        // El alumno ha vuelto a la misma aula con un grupo posterior al que conoce el Panel
+        $hoy = Carbon::now(config('informes_moodle.zona_horaria', 'Europe/Madrid'))->toDateString();
+        $finPivot = $pivot?->grupoFormativo->fecha_fin?->toDateString();
+        if ($grupo && $finPivot && $grupo['inicio'] > $finPivot && $grupo['inicio'] <= $hoy) {
+            $pivot = null;
+        }
         $autonoma = $pivot ? null : ($this->autonomas[$m->moodle_user_id.':'.$cid] ?? $this->autonomas['e:'.$email.':'.$cid] ?? null);
 
         if ($pivot) {
@@ -533,30 +541,32 @@ class InformeAlumnosSincronizador
             ]);
         }
 
-        // b) Grupo de Moodle "acción/grupo" en los grupos importados de FUNDAE
-        if (! $fila['fechas_origen'] || ! $fila['empresa_origen']) {
-            foreach ($grupos as $codigo) {
-                $gf = $this->gruposFundae[$codigo] ?? null;
-                if (! $gf) {
-                    continue;
-                }
-                $fila['codigo_grupo'] = $codigo;
-                $fila['modalidad'] ??= 'fundae';
-                if (! $fila['fechas_origen'] && $gf['inicio']) {
-                    $fila['fecha_inicio'] = $gf['inicio'];
-                    $fila['fecha_fin'] = $gf['fin'];
-                    $fila['fechas_origen'] = 'grupo_fundae';
-                }
-                if (! $fila['empresa_origen'] && $gf['cif']) {
-                    $empresa = $this->empresas[$gf['cif']] ?? null;
-                    $fila['empresa_id'] = $empresa?->id;
-                    $fila['empresa_cif'] = $gf['cif'];
-                    $fila['empresa_nombre'] = $empresa?->razon_social;
-                    $fila['empresa_origen'] = 'grupo_fundae';
-                }
-                break;
+        // b) Su grupo de FUNDAE
+        if ($grupo && (! $fila['fechas_origen'] || ! $fila['empresa_origen'])) {
+            $fila['codigo_grupo'] = $grupo['codigo'];
+            $fila['modalidad'] ??= 'fundae';
+            if (! $fila['fechas_origen'] && $grupo['inicio']) {
+                $fila['fecha_inicio'] = $grupo['inicio'];
+                $fila['fecha_fin'] = $grupo['fin'];
+                $fila['fechas_origen'] = 'grupo_fundae';
+            }
+            if (! $fila['empresa_origen'] && $grupo['cif']) {
+                $empresa = $this->empresas[$grupo['cif']] ?? null;
+                $fila['empresa_id'] = $empresa?->id;
+                $fila['empresa_cif'] = $grupo['cif'];
+                $fila['empresa_nombre'] = $empresa?->razon_social;
+                $fila['empresa_origen'] = 'grupo_fundae';
             }
         }
+
+        // Sin fechas en el Panel ni en FUNDAE: las de la propia matrícula en Moodle. Sin fecha de fin
+        // no se usan, porque parecería en curso para siempre.
+        if (! $fila['fechas_origen'] && $m->matricula_inicio && $m->matricula_fin) {
+            $fila['fecha_inicio'] = $m->matricula_inicio;
+            $fila['fecha_fin'] = $m->matricula_fin;
+            $fila['fechas_origen'] = 'moodle';
+        }
+        $fila['_matricula_inicio'] = $m->matricula_inicio;
 
         // c) Ficha del alumno
         if (! $fila['empresa_origen'] && $alumno && ($alumno->empresa_id || $alumno->empresa_texto)) {
@@ -565,6 +575,16 @@ class InformeAlumnosSincronizador
             $fila['empresa_nombre'] = $alumno->empresa?->razon_social ?? ($alumno->empresa_texto ?: null);
             $fila['empresa_origen'] = 'ficha_alumno';
         }
+
+        // d) CIF de la empresa en la ficha de Moodle: alumnos sin encomienda ni ficha en el Panel
+        if (! $fila['empresa_origen'] && $m->ficha_cif) {
+            $empresa = $this->empresas[$m->ficha_cif] ?? null;
+            $fila['empresa_id'] = $empresa?->id;
+            $fila['empresa_cif'] = $m->ficha_cif;
+            $fila['empresa_nombre'] = $empresa?->razon_social;
+            $fila['empresa_origen'] = 'ficha_moodle';
+        }
+        $fila['empresa_nombre'] = $fila['empresa_nombre'] ?: ($this->empresasAnteriores[$fila['empresa_cif']] ?? null);
 
         // Un CIF sin razón social conocida: se muestra el CIF
         if ($fila['empresa_cif'] && ! $fila['empresa_nombre']) {
@@ -576,10 +596,15 @@ class InformeAlumnosSincronizador
 
     // ─── Estado y seguimiento académico ───
 
-    protected function estado($inicio, $fin, Carbon $hoy): string
+    /** Por las fechas; sin ellas, según la matrícula siga activa en Moodle ($activa null = no se sabe). */
+    protected function estado($inicio, $fin, Carbon $hoy, ?bool $activa = null): string
     {
         if (! $inicio) {
-            return Informe::ESTADO_SIN_FECHAS;
+            return match ($activa) {
+                true => Informe::ESTADO_EN_CURSO,
+                false => Informe::ESTADO_FINALIZADO,
+                null => Informe::ESTADO_SIN_FECHAS,
+            };
         }
         if ($hoy->lt(Carbon::parse($inicio)->startOfDay())) {
             return Informe::ESTADO_PENDIENTE;
@@ -593,11 +618,17 @@ class InformeAlumnosSincronizador
 
     protected function tocaElAnio(array $fila, int $anio, Carbon $hoy): bool
     {
+        if (! $fila['fecha_inicio']) {
+            // Activa y sin estrenar: puede ser de ahora. El resto, por el último acceso.
+            if ($fila['estado'] === Informe::ESTADO_EN_CURSO && ! $fila['ultimo_acceso']) {
+                return $anio === $hoy->year
+                    && (! ($fila['_matricula_inicio'] ?? null) || $fila['_matricula_inicio']->year === $anio);
+            }
+
+            return $fila['ultimo_acceso'] && Carbon::parse($fila['ultimo_acceso'])->year === $anio;
+        }
         if ($fila['estado'] === Informe::ESTADO_EN_CURSO) {
             return true;
-        }
-        if (! $fila['fecha_inicio']) {
-            return $fila['ultimo_acceso'] && Carbon::parse($fila['ultimo_acceso'])->year === $anio;
         }
         $ini = Carbon::parse($fila['fecha_inicio']);
         $fin = $fila['fecha_fin'] ? Carbon::parse($fila['fecha_fin']) : $ini;
@@ -612,7 +643,7 @@ class InformeAlumnosSincronizador
     {
         $pivotId = $fila['_pivot_id'];
         $grupoId = $fila['_grupo_formativo_id'];
-        unset($fila['_pivot_id'], $fila['_grupo_formativo_id']);
+        unset($fila['_pivot_id'], $fila['_grupo_formativo_id'], $fila['_matricula_inicio']);
 
         $fila += ['progreso_pct' => null, 'nota_total' => null, 'cuestionario_final' => null,
             'resultado' => null, 'resultado_fuente' => null];

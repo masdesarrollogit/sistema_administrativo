@@ -3,6 +3,8 @@
 namespace App\Console\Commands;
 
 use App\Models\MoodleMatriculaIndex;
+use App\Services\Webcurso\InformeCruceGrupos;
+use App\Services\Webcurso\MoodleFechasMatricula;
 use App\Services\Webcurso\MoodleReportingService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
@@ -28,7 +30,7 @@ class SnapshotMatriculasMoodle extends Command
 
     protected $description = 'Construye el índice email→cursos de Moodle (incl. matrículas caducadas) para resolver encuestas de calidad';
 
-    public function handle(MoodleService $moodle, MoodleReportingService $reporting): int
+    public function handle(MoodleService $moodle, MoodleReportingService $reporting, MoodleFechasMatricula $fechasMatricula): int
     {
         if (!config('encuesta_calidad.moodle_resolucion_enabled', true)) {
             $this->warn('⏸ Resolución vía Moodle DESACTIVADA (encuesta_calidad.moodle_resolucion_enabled = false).');
@@ -60,6 +62,8 @@ class SnapshotMatriculasMoodle extends Command
         }
 
         // 3) Filtrar cursos + (opcional) limitar
+        // La portada de Moodle (curso 1, formato "site") tiene a todos los usuarios como matriculados: no es un curso
+        $cursos = array_filter($cursos, fn ($c) => (int) ($c['id'] ?? 0) !== 1 && ($c['format'] ?? '') !== 'site');
         $cursos = array_values(array_filter($cursos, fn ($c) => !in_array((int) ($c['categoryid'] ?? 0), $categoriaIdsExcluidos, true)));
         if ($limit > 0) {
             $cursos = array_slice($cursos, 0, $limit);
@@ -67,9 +71,26 @@ class SnapshotMatriculasMoodle extends Command
         }
         $this->info('📖 Cursos a recorrer (tras exclusión): ' . count($cursos));
 
+        // Fechas reales de cada matrícula: pocas llamadas, para todos los cursos a la vez (opcional)
+        $fechas = [];
+        if ($reporteId = (int) config('informes_moodle.reporte_fechas_id')) {
+            try {
+                $fechas = $fechasMatricula->leer($reporteId);
+                $this->info('📅 Matrículas con fechas leídas de Moodle: ' . count($fechas));
+                $ayer = now('Europe/Madrid')->subDay()->toDateString();
+                if ($fechas && ! collect($fechas)->contains(fn ($f) => $f['fin'] && $f['fin'] < $ayer)) {
+                    $this->warn('⚠️ El informe de Moodle no trae ninguna matrícula terminada: quítale la condición «Estado» (por defecto oculta las caducadas).');
+                }
+            } catch (\Throwable $e) {
+                $this->warn('⚠️ No se pudieron leer las fechas de matrícula de Moodle: ' . $e->getMessage());
+            }
+        }
+
         // 4) Recorrer cursos y acumular filas del índice
         $filas = [];
         $errores = 0;
+        $erroresActivas = 0;
+        $descartados = 0;
         $ahora = now();
         $bar = $this->output->createProgressBar(count($cursos));
         $bar->start();
@@ -84,7 +105,7 @@ class SnapshotMatriculasMoodle extends Command
             try {
                 // id + groups: Bonificaciones los usa para saber quién estaba en cada grupo "acción/grupo".
                 // firstname/lastname: Informes lista a alumnos que no tienen ficha en el Panel.
-                $usuarios = $moodle->getEnrolledUsersBasic($courseId, ['id', 'email', 'firstname', 'lastname', 'lastcourseaccess', 'groups']);
+                $usuarios = $moodle->getEnrolledUsersBasic($courseId, ['id', 'email', 'firstname', 'lastname', 'lastcourseaccess', 'groups', 'roles', 'customfields']);
             } catch (\Throwable $e) {
                 $errores++;
                 $bar->advance();
@@ -94,11 +115,26 @@ class SnapshotMatriculasMoodle extends Command
             // Tutor del curso (profesor real por moodle_username). Álvaro/Raquel
             // comparten aula → etiqueta conjunta; David tiene aula propia.
             $tutorLabel = null;
+            $profesores = [];
             try {
-                $usernames = array_map(fn ($t) => (string) ($t['username'] ?? ''), $moodle->getCourseTeachers($courseId));
+                $docentes = $moodle->getCourseTeachers($courseId);
+                $profesores = array_map(fn ($t) => (int) ($t['id'] ?? 0), $docentes);
+                $usernames = array_map(fn ($t) => (string) ($t['username'] ?? ''), $docentes);
                 $tutorLabel = $this->etiquetaTutor($usernames);
             } catch (\Throwable $e) {
                 // sin tutor si falla
+            }
+
+            // Matrículas activas (ni caducadas ni suspendidas). Informes lo usa para saber si sigue
+            // en curso un alumno sin fechas (autónomos, regalos, privados). null = no se sabe.
+            $activas = null;
+            if ($usuarios) {
+                try {
+                    $activas = array_fill_keys(array_map(fn ($u) => (int) ($u['id'] ?? 0),
+                        $moodle->getEnrolledUsersBasic($courseId, ['id'], soloActivas: true)), true);
+                } catch (\Throwable $e) {
+                    $erroresActivas++;
+                }
             }
 
             $startdate = $this->tsADate($curso['startdate'] ?? null);
@@ -111,6 +147,11 @@ class SnapshotMatriculasMoodle extends Command
                 if ($email === '') {
                     continue;
                 }
+                if (! $this->esAlumno($u, $profesores)) {
+                    $descartados++;
+                    continue;
+                }
+                $f = $fechas[((int) ($u['id'] ?? 0)) . ':' . $courseId] ?? null;
                 $filas[] = [
                     'email'            => mb_substr($email, 0, 191),
                     'moodle_user_id'   => (int) ($u['id'] ?? 0) ?: null,
@@ -123,6 +164,11 @@ class SnapshotMatriculasMoodle extends Command
                     'curso_startdate'  => $startdate,
                     'curso_enddate'    => $enddate,
                     'ultimo_acceso'    => $this->tsADate($u['lastcourseaccess'] ?? null),
+                    'activa'           => $activas === null ? null : isset($activas[(int) ($u['id'] ?? 0)]),
+                    'matricula_inicio' => $f['inicio'] ?? null,
+                    'matricula_fin'    => $f['fin'] ?? null,
+                    'ficha_cif'        => $this->cifDeFicha($u),
+                    'ficha_grupo'      => $this->grupoDeFicha($u),
                     'tutor_label'      => $tutorLabel,
                     'capturado_en'     => $ahora,
                 ];
@@ -138,6 +184,10 @@ class SnapshotMatriculasMoodle extends Command
         if ($errores > 0) {
             $this->warn("⚠️ Cursos con error al pedir matriculados: {$errores}");
         }
+        if ($erroresActivas > 0) {
+            $this->warn("⚠️ Cursos en los que no se pudo saber quién sigue activo: {$erroresActivas}");
+        }
+        $this->line("   Profesores y gestores descartados: {$descartados}");
 
         if ($dryRun) {
             $this->warn('🧪 --dry-run: no se escribe el índice.');
@@ -156,6 +206,61 @@ class SnapshotMatriculasMoodle extends Command
         $this->info('✅ Índice de matrículas Moodle actualizado (' . count($filas) . ' filas, ' . MoodleMatriculaIndex::distinct('email')->count('email') . ' emails únicos).');
 
         return self::SUCCESS;
+    }
+
+    /** Campo del perfil de Moodle por su nombre corto (sin distinguir mayúsculas). */
+    protected function campoFicha(array $usuario, string $nombre): string
+    {
+        foreach ((array) ($usuario['customfields'] ?? []) as $campo) {
+            if (strcasecmp((string) ($campo['shortname'] ?? ''), $nombre) === 0) {
+                return trim((string) ($campo['value'] ?? ''));
+            }
+        }
+
+        return '';
+    }
+
+    /** CIF de la empresa en la ficha de Moodle, solo si tiene formato válido. */
+    protected function cifDeFicha(array $usuario): ?string
+    {
+        $cif = mb_strtoupper(preg_replace('/[\s.\-]/', '', $this->campoFicha($usuario, 'CIF')));
+
+        return preg_match('/^[A-Z0-9]\d{7}[A-Z0-9]$/', $cif) ? $cif : null;
+    }
+
+    /** "acción/grupo" en la ficha de Moodle: campo Grupo_formativo o, si no, Accion + Numero. */
+    protected function grupoDeFicha(array $usuario): ?string
+    {
+        $grupo = $this->campoFicha($usuario, 'Grupo_formativo')
+            ?: $this->campoFicha($usuario, 'Accion') . '/' . $this->campoFicha($usuario, 'Numero');
+
+        return InformeCruceGrupos::normalizarCodigo($grupo);
+    }
+
+    /**
+     * ¿Es alumno del curso? Con roles en la respuesta, basta con tener el de estudiante. Sin
+     * roles (Moodle los oculta según permisos, o la matrícula ya caducó) se conserva, salvo
+     * que figure como profesor del curso.
+     *
+     * @param int[] $profesores
+     */
+    protected function esAlumno(array $usuario, array $profesores): bool
+    {
+        $roles = (array) ($usuario['roles'] ?? []);
+        foreach ($roles as $rol) {
+            if (($rol['shortname'] ?? '') === 'student' || (int) ($rol['roleid'] ?? 0) === 5) {
+                return true;
+            }
+        }
+
+        $docentes = ['manager', 'coursecreator', 'editingteacher', 'teacher'];
+        foreach ($roles as $rol) {
+            if (in_array($rol['shortname'] ?? '', $docentes, true)) {
+                return false;
+            }
+        }
+
+        return ! in_array((int) ($usuario['id'] ?? 0), $profesores, true);
     }
 
     /**

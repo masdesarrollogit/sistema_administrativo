@@ -275,13 +275,15 @@ Dashboard `/webcurso/reportes-moodle` con **KPIs clicables** que abren cada Repo
 ### Informes — progreso y resultado de los alumnos por empresa (desarrollado 2026-12-16)
 - Pantalla `/webcurso/informes` (`InformesIndex`), entrada propia **Informes** en el sidebar. **Solo webservice**: sirve en produccion, donde no hay lectura directa de la BD de Moodle
 - Fuente: indice `moodle_matricula_index` (ahora con `nombre`/`apellidos`) → tabla `informe_alumnos_moodle`, que rellena `informes:sincronizar` (diario 04:15, despues del indice de las 03:30)
-- Empresa y fechas por orden: matricula del Panel → grupo de Moodle `accion/grupo` en `grupos` FUNDAE → ficha del alumno → sin empresa
+- Empresa y fechas por orden: matricula del Panel → su grupo en `grupos` FUNDAE → ficha del alumno (encomienda) → CIF del perfil de Moodle (`ficha_cif`) → sin empresa
 - Estados: en curso (progreso %, nota, cuestionario, "nunca ha entrado") / finalizado (aprobado, no aprobado, sin dato) / pendiente / fechas desconocidas (nunca "no aprobado")
 - Aprobado via `BonificacionMoodleResolver` (≥50 + cuestionario final; si Moodle no responde, historial de Reportes). Un finalizado con resultado definitivo no se vuelve a consultar
 - KPIs clicables, filtros empresa/año/estado/curso/tutor, Excel interno, **PDF por empresa** y **PDF por alumno** (boton en cada fila: sus cursos del año + notas por actividad en vivo) para el cliente (dompdf, `InformesPdfController`)
-- **Todos los alumnos del Panel y de FUNDAE**, aunque no esten en Moodle: salen con el aviso `aviso_moodle` = `no_localizado` / `pendiente_matricular` (KPI «Sin datos de Moodle»). Se excluyen los grupos cancelados
+- **Manda Moodle (2026-12-17)**: una fila por matricula de alumno, tambien autonomos/regalos/privados sin accion/grupo. Sin fechas: activa en Moodle (`moodle_matricula_index.activa`) → en curso; caducada → finalizado
+- **Fechas de matricula desde Moodle (opcional)**: `core_reportbuilder_retrieve_report` sobre un informe personalizado (`INFORMES_MOODLE_REPORTE_FECHAS_ID`), leido por `MoodleFechasMatricula` en el indice nocturno. Se usan si ni el Panel ni FUNDAE tienen fechas
+- **Aparte, «Posibles sin matricular»** (`InformeCruceGrupos`, `aviso_moodle='sin_matricular'`): parte SOLO de los grupos FUNDAE subidos en `grupos`, nunca de los abiertos en Candidatos. Una fila por grupo con menos alumnos en Moodle que participantes; no cuenta en totales ni en PDF
 - **Alumnos de Aulasystem como referencia** (`plataforma='aulasystem'`, sin API): salen del Panel, de los participantes bonificados FUNDAE y de los grupos FUNDAE de acciones `a`. Llevan el aviso «Consultar en Aulasystem» y no aparecen en los PDF
-- Doc: [`docs/informes-alumnos-moodle.md`](../../docs/informes-alumnos-moodle.md). Tests: [`tests/Feature/Webcurso/InformesTest.php`](../../tests/Feature/Webcurso/InformesTest.php) (13)
+- Doc: [`docs/informes-alumnos-moodle.md`](../../docs/informes-alumnos-moodle.md). Tests: [`tests/Feature/Webcurso/InformesTest.php`](../../tests/Feature/Webcurso/InformesTest.php) (24)
 
 ### Bonificaciones — XML de Finalizacion de Grupo FUNDAE (desarrollado 2026-12-15)
 - Pantalla `/webcurso/bonificaciones` (`BonificacionesIndex`), entrada propia en el sidebar. Bandeja de grupos FUNDAE `Válido` con fin < hoy → borrador revisable → XML validado contra XSD (uno o lote) → comunicado

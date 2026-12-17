@@ -25,8 +25,8 @@
         ['clave' => 'aprobado',    'label' => 'Aprobados',             'valor' => $kpis['aprobado'],    'borde' => 'border-green-500',  'texto' => 'text-green-700'],
         ['clave' => 'no_aprobado', 'label' => 'No aprobados',          'valor' => $kpis['no_aprobado'], 'borde' => 'border-red-800',    'texto' => 'text-red-900'],
         ['clave' => 'aulasystem',  'label' => 'Aulasystem · consultar', 'valor' => $kpis['aulasystem'],  'borde' => 'border-orange-500', 'texto' => 'text-orange-700'],
-        ['clave' => 'sin_moodle',  'label' => 'Sin datos de Moodle',   'valor' => $kpis['sin_moodle'],  'borde' => 'border-amber-500',  'texto' => 'text-amber-700'],
         ['clave' => 'sin_dato',    'label' => 'Finalizados sin dato',  'valor' => $kpis['sin_dato'],    'borde' => 'border-gray-300',   'texto' => 'text-gray-500'],
+        ['clave' => 'sin_empresa', 'label' => 'Sin empresa',           'valor' => $kpis['sin_empresa'], 'borde' => 'border-gray-300',   'texto' => 'text-gray-500'],
     ];
 @endphp
 
@@ -38,7 +38,7 @@
             <div>
                 <h1 class="text-3xl font-bold text-gray-900">Informes de alumnos</h1>
                 <p class="text-sm text-gray-500 mt-1">
-                    Progreso de los alumnos <strong>en curso</strong> y resultado de los que ya <strong>finalizaron</strong>,
+                    Todos los alumnos de Moodle: progreso de los que están <strong>en curso</strong> y resultado de los que ya <strong>finalizaron</strong>,
                     leídos de Moodle por webservice. Aprobado = nota ≥ 50 y cuestionario final hecho.
                 </p>
             </div>
@@ -91,6 +91,18 @@
                 <p class="text-[11px] text-gray-500">de los finalizados con resultado</p>
             </div>
         </div>
+
+        {{-- Aparte: grupos de FUNDAE con menos alumnos en Moodle que participantes --}}
+        @if($kpis['sin_matricular'] || $vista === 'sin_matricular')
+            <button type="button" wire:click="abrirVista('sin_matricular')"
+                    class="w-full text-left mb-6 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 p-4 flex items-center justify-between gap-4 {{ $vista === 'sin_matricular' ? 'ring-2 ring-amber-400' : '' }}">
+                <span>
+                    <span class="block text-sm font-semibold text-amber-900">⚠ Posibles sin matricular: {{ $kpis['alumnos_que_faltan'] }} {{ $kpis['alumnos_que_faltan'] === 1 ? 'alumno' : 'alumnos' }} en {{ $kpis['sin_matricular'] }} {{ $kpis['sin_matricular'] === 1 ? 'grupo' : 'grupos' }}</span>
+                    <span class="block text-xs text-amber-800 mt-0.5">Grupos de FUNDAE con menos alumnos en Moodle que participantes. Van aparte: no cuentan en los totales ni salen en los PDF.</span>
+                </span>
+                <span class="shrink-0 text-sm font-medium text-amber-900">{{ $vista === 'sin_matricular' ? '← Volver a los alumnos' : 'Revisar →' }}</span>
+            </button>
+        @endif
 
         {{-- Filtros --}}
         <div class="bg-white rounded-xl shadow-sm p-4 mb-4 border border-gray-200">
@@ -162,7 +174,7 @@
                                     <span class="px-2 py-0.5 rounded-full bg-red-100 text-red-700">✗ {{ $pdfEmpresa['no_aprobados'] }} no aprobados</span>
                                 </div>
                                 @if($pdfEmpresa['fuera'])
-                                    <p class="text-[11px] text-gray-500 mt-2">{{ $pdfEmpresa['fuera'] }} de Aulasystem o sin datos de Moodle no entran en el PDF (no hay progreso que enseñar).</p>
+                                    <p class="text-[11px] text-gray-500 mt-2">{{ $pdfEmpresa['fuera'] }} de Aulasystem no entran en el PDF (no hay progreso que enseñar).</p>
                                 @endif
                             @else
                                 <p class="text-sm text-gray-600 mt-1">Esta empresa no tiene alumnos con datos de Moodle en {{ $anio }}: no hay PDF que generar.</p>
@@ -185,6 +197,70 @@
             </div>
         @endif
 
+        @if($vista === 'sin_matricular')
+        {{-- Tabla aparte: una fila por grupo --}}
+        <div class="bg-white rounded-xl shadow-sm border border-amber-200 overflow-x-auto">
+            <table class="min-w-full divide-y divide-gray-200">
+                <thead class="bg-amber-50">
+                    <tr class="text-xs font-medium text-gray-500 uppercase text-left">
+                        <th class="px-4 py-3">Empresa</th>
+                        <th class="px-4 py-3">Grupo y curso</th>
+                        <th class="px-4 py-3">Fechas</th>
+                        <th class="px-4 py-3">En Moodle</th>
+                        <th class="px-4 py-3">Faltan</th>
+                        <th class="px-4 py-3">Encontrados</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100">
+                    @forelse($filas as $f)
+                        @php
+                            $faltan = $f->aviso_detalle['faltan'] ?? [];
+                            $encontrados = $f->aviso_detalle['encontrados'] ?? [];
+                            $sinNombre = $f->num_participantes - $f->num_en_moodle - count($faltan);
+                        @endphp
+                        <tr class="align-top hover:bg-gray-50" wire:key="falta-{{ $f->id }}">
+                            <td class="px-4 py-3">
+                                <p class="text-sm text-gray-900">{{ $f->empresa_nombre ?? '—' }}</p>
+                                @if($f->empresa_cif && $f->empresa_cif !== $f->empresa_nombre)
+                                    <p class="text-xs text-gray-500 font-mono">{{ $f->empresa_cif }}</p>
+                                @endif
+                            </td>
+                            <td class="px-4 py-3">
+                                <span class="px-2 py-0.5 rounded text-[11px] bg-indigo-100 text-indigo-700 border border-indigo-200 font-mono font-semibold">{{ $f->codigo_grupo }}</span>
+                                <p class="text-sm text-gray-900 mt-1">{{ $f->curso_nombre }}</p>
+                            </td>
+                            <td class="px-4 py-3 text-xs text-gray-600 whitespace-nowrap">
+                                {{ $f->fecha_inicio?->format('d/m/Y') ?? '—' }} → {{ $f->fecha_fin?->format('d/m/Y') ?? '—' }}
+                                <p class="mt-1"><span class="px-2 py-0.5 rounded-full font-medium {{ $estiloEstado[$f->estado] ?? 'bg-gray-100 text-gray-600' }}">{{ $f->estado_label }}</span></p>
+                            </td>
+                            <td class="px-4 py-3 text-sm font-semibold text-amber-800 whitespace-nowrap">{{ $f->num_en_moodle }} de {{ $f->num_participantes }} en Moodle</td>
+                            <td class="px-4 py-3 text-sm text-gray-900">
+                                @foreach($faltan as $nombre)
+                                    <p>{{ $nombre }}</p>
+                                @endforeach
+                                @if($sinNombre > 0)
+                                    <p class="text-xs text-gray-500">{{ $faltan ? 'y '.$sinNombre.' más sin identificar' : $sinNombre.' sin identificar' }}</p>
+                                    @if(! $faltan && $f->nombre)
+                                        <p class="text-xs text-gray-500" title="Texto de la denominación del grupo en FUNDAE">Grupo: {{ $f->nombre }}</p>
+                                    @endif
+                                @endif
+                            </td>
+                            <td class="px-4 py-3 text-xs text-gray-600">
+                                @forelse($encontrados as $nombre)
+                                    <p>✓ {{ $nombre }}</p>
+                                @empty
+                                    <span class="text-gray-400">Ninguno</span>
+                                @endforelse
+                            </td>
+                        </tr>
+                    @empty
+                        <tr><td colspan="6" class="px-6 py-12 text-center text-gray-500">No hay grupos con alumnos por revisar con estos filtros.</td></tr>
+                    @endforelse
+                </tbody>
+            </table>
+        </div>
+        <p class="text-xs text-gray-500 mt-2">Son «posibles»: puede que el alumno esté en Moodle con otro email y otro nombre, o que el grupo no se llegara a impartir.</p>
+        @else
         {{-- Tabla --}}
         <div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-x-auto">
             <table class="min-w-full divide-y divide-gray-200">
@@ -204,7 +280,7 @@
                 </thead>
                 <tbody class="divide-y divide-gray-100">
                     @forelse($filas as $f)
-                        <tr class="align-top {{ $f->esAulasystem() ? 'bg-orange-50/40 hover:bg-orange-50' : ($f->aviso_moodle ? 'bg-amber-50/30 hover:bg-amber-50' : 'hover:bg-gray-50') }}" wire:key="inf-{{ $f->id }}">
+                        <tr class="align-top {{ $f->esAulasystem() ? 'bg-orange-50/40 hover:bg-orange-50' : 'hover:bg-gray-50' }}" wire:key="inf-{{ $f->id }}">
                             <td class="px-4 py-3">
                                 <p class="text-sm font-medium text-gray-900">{{ $f->nombre_completo }}</p>
                                 <p class="text-xs text-gray-500">{{ $f->email ?? ($f->nif ? 'NIF '.$f->nif : '') }}</p>
@@ -253,20 +329,7 @@
                                     <p class="mt-1"><span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-rose-100 text-rose-800 border border-rose-300">Nunca ha entrado</span></p>
                                 @endif
                             </td>
-                            @if($f->aviso_moodle)
-                            <td colspan="4" class="px-4 py-3">
-                                <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-amber-100 text-amber-800 border border-amber-300">
-                                    ⚠ {{ $f->aviso_moodle_label }}
-                                </span>
-                                <p class="text-[11px] text-gray-500 mt-1">
-                                    @if($f->aviso_moodle === 'pendiente_matricular')
-                                        El alumno está en el grupo del Panel pero aún no se ha matriculado en Moodle.
-                                    @else
-                                        Está en {{ str_starts_with((string) $f->origen_clave, 'pivot:') || str_starts_with((string) $f->origen_clave, 'autonoma:') ? 'el Panel' : 'FUNDAE' }} pero no se encontró su matrícula en Moodle (revisar el grupo {{ $f->codigo_grupo }} en el aula).
-                                    @endif
-                                </p>
-                            </td>
-                            @elseif($f->esAulasystem())
+                            @if($f->esAulasystem())
                             <td colspan="4" class="px-4 py-3">
                                 <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-orange-100 text-orange-800 border border-orange-300">
                                     🔎 Consultar progreso y resultado en Aulasystem
@@ -341,6 +404,7 @@
                 </tbody>
             </table>
         </div>
+        @endif
 
         <div class="mt-4">{{ $filas->links() }}</div>
     </div>

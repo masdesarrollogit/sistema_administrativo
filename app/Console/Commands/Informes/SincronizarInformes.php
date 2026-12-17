@@ -40,9 +40,16 @@ class SincronizarInformes extends Command
 
         $s = $sincronizador->sincronizar($anio, $empresa, $dryRun);
 
-        $this->table(['Revisadas en el índice', 'Del informe', 'En curso', 'Finalizadas', 'Consultas a Moodle', 'Sin datos de Moodle', 'Aulasystem (referencia)', 'Borradas'], [[
-            $s['revisadas'], $s['guardadas'], $s['en_curso'], $s['finalizadas'], $s['consultas_moodle'], $s['sin_moodle'], $s['aulasystem'], $s['borradas'],
+        $this->table(['Revisadas en el índice', 'Alumnos del informe', 'En curso', 'Finalizadas', 'Fechas desconocidas', 'Consultas a Moodle', 'Aulasystem (referencia)', 'Borradas'], [[
+            $s['revisadas'], $s['guardadas'], $s['en_curso'], $s['finalizadas'], $s['sin_fechas'], $s['consultas_moodle'], $s['aulasystem'], $s['borradas'],
         ]]);
+
+        $this->line("   En curso y nunca han entrado: {$s['nunca_entro']}");
+        $this->line("   Sin empresa identificada: {$s['sin_empresa']}");
+        $this->line("   Posibles sin matricular: {$s['alumnos_que_faltan']} alumnos en {$s['grupos_con_faltas']} grupos");
+        foreach ($s['vias'] as $via => $n) {
+            $this->line("   Alumnos de grupos localizados por {$via}: {$n}");
+        }
 
         if ($dryRun) {
             $this->warn('🧪 --dry-run: no se ha escrito nada.');

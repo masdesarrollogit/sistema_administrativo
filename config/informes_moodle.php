@@ -20,6 +20,10 @@ return [
     // Hora del cron diario: después del índice de matrículas (03:30).
     'hora_sincronizacion' => env('INFORMES_MOODLE_HORA', '04:15'),
 
+    // ID del informe personalizado de Moodle con las fechas de cada matrícula (0 = sin fechas de
+    // Moodle). Cómo crearlo: docs/informes-alumnos-moodle.md, «Fechas de matrícula».
+    'reporte_fechas_id' => (int) env('INFORMES_MOODLE_REPORTE_FECHAS_ID', 0),
+
     // Zona horaria con la que se decide si un curso ya terminó.
     'zona_horaria' => 'Europe/Madrid',
 

@@ -19,15 +19,11 @@ class InformeAlumnoMoodle extends Model
 
     public const PLATAFORMA_AULASYSTEM = 'aulasystem';
 
-    /** Matrícula conocida por el Panel o FUNDAE que no está en Moodle. */
-    public const AVISO_NO_LOCALIZADO = 'no_localizado';
-
-    /** Alumno de un grupo del Panel aún sin matricular en Moodle. */
-    public const AVISO_PENDIENTE_MATRICULAR = 'pendiente_matricular';
+    /** Fila de un GRUPO de FUNDAE con menos alumnos en Moodle que participantes (no es un alumno). */
+    public const AVISO_SIN_MATRICULAR = 'sin_matricular';
 
     public const AVISOS = [
-        self::AVISO_NO_LOCALIZADO => 'No localizado en Moodle',
-        self::AVISO_PENDIENTE_MATRICULAR => 'Pendiente de matricular en Moodle',
+        self::AVISO_SIN_MATRICULAR => 'Posible sin matricular',
     ];
 
     public const ESTADO_PENDIENTE = 'pendiente_inicio';
@@ -66,7 +62,7 @@ class InformeAlumnoMoodle extends Model
     ];
 
     protected $fillable = [
-        'plataforma', 'origen_clave', 'aviso_moodle', 'num_participantes',
+        'plataforma', 'origen_clave', 'aviso_moodle', 'aviso_detalle', 'num_participantes', 'num_en_moodle',
         'moodle_user_id', 'moodle_course_id',
         'email', 'nif', 'nombre', 'apellidos', 'alumno_id',
         'curso_nombre', 'codigo_grupo', 'tutor_nombre', 'modalidad',
@@ -79,6 +75,9 @@ class InformeAlumnoMoodle extends Model
     protected $casts = [
         'moodle_user_id' => 'integer',
         'moodle_course_id' => 'integer',
+        'aviso_detalle' => 'array',
+        'num_participantes' => 'integer',
+        'num_en_moodle' => 'integer',
         'fecha_inicio' => 'date',
         'fecha_fin' => 'date',
         'ultimo_acceso' => 'date',
@@ -100,17 +99,22 @@ class InformeAlumnoMoodle extends Model
 
     /**
      * Matrículas que tocan un año: su periodo [inicio, fin] se cruza con el año, o,
-     * si no conocemos las fechas, el último acceso al curso cae en ese año.
+     * si no conocemos las fechas, el último acceso al curso cae en ese año. Las activas sin
+     * fechas en las que aún no se ha entrado se cuentan en el año actual.
      */
     public function scopeDelAnio(Builder $q, int $anio): Builder
     {
         $ini = "{$anio}-01-01";
         $fin = "{$anio}-12-31";
 
-        return $q->where(function ($w) use ($ini, $fin) {
+        return $q->where(function ($w) use ($anio, $ini, $fin) {
             $w->where(fn ($f) => $f->whereNotNull('fecha_inicio')->where('fecha_inicio', '<=', $fin)
                 ->where(fn ($x) => $x->whereNull('fecha_fin')->orWhere('fecha_fin', '>=', $ini)))
                 ->orWhere(fn ($f) => $f->whereNull('fecha_inicio')->whereBetween('ultimo_acceso', [$ini, $fin]));
+            if ($anio === (int) now('Europe/Madrid')->year) {
+                $w->orWhere(fn ($f) => $f->whereNull('fecha_inicio')->whereNull('ultimo_acceso')
+                    ->where('estado', self::ESTADO_EN_CURSO));
+            }
         });
     }
 
@@ -172,7 +176,13 @@ class InformeAlumnoMoodle extends Model
         return $this->aviso_moodle ? (self::AVISOS[$this->aviso_moodle] ?? $this->aviso_moodle) : null;
     }
 
-    /** Fila sin datos de progreso: Aulasystem o no encontrada en Moodle. */
+    /** Alumnos del informe: todo menos los avisos de grupos con posibles alumnos sin matricular. */
+    public function scopeAlumnos(Builder $q): Builder
+    {
+        return $q->whereNull('aviso_moodle');
+    }
+
+    /** Fila sin datos de progreso: Aulasystem o aviso de un grupo. */
     public function sinDatosDeProgreso(): bool
     {
         return $this->esAulasystem() || $this->aviso_moodle !== null;

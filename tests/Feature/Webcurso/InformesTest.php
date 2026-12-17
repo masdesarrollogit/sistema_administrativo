@@ -212,68 +212,297 @@ it('solo sincroniza la empresa pedida y borra lo que ya no está en Moodle', fun
     informesSync();
     expect(Informe::count())->toBe(2);
 
-    // Sale de Moodle: su fila de Moodle se borra y el grupo FUNDAE vuelve como "no localizado"
+    // Sale de Moodle: su fila se borra y el grupo pasa a "Posibles sin matricular"
     $b->delete();
     informesSync();
     expect(Informe::whereNotNull('moodle_user_id')->pluck('moodle_user_id')->all())->toBe([1])
-        ->and(Informe::where('origen_clave', 'grupo:400/2')->value('aviso_moodle'))->toBe(Informe::AVISO_NO_LOCALIZADO);
+        ->and(Informe::where('origen_clave', 'falta:400/2')->value('aviso_moodle'))->toBe(Informe::AVISO_SIN_MATRICULAR);
 });
 
-it('incluye a todos los alumnos de los grupos del Panel y de FUNDAE aunque no estén en Moodle', function () {
-    Empresa::factory()->create(['cif' => 'B88888888', 'razon_social' => 'OCHO SL']);
-    \App\Models\AccionFormativa::factory()->create(['numero_accion' => 500, 'denominacion' => 'Excel 40h m']);
+it('un grupo abierto en el Panel que no existe en Grupos no sale; el recién matriculado sí', function () {
+    // 248/100: se creó el grupo pero nunca se ejecutó
+    $g = GrupoFormativo::factory()->create(['fecha_inicio' => '2026-12-20', 'fecha_fin' => '2027-01-20', 'estado' => 'abierto', 'id_grupo_fundae' => 100]);
+    GrupoFormativoAlumno::create(['grupo_formativo_id' => $g->id, 'alumno_id' => Alumno::factory()->create()->id, 'estado_moodle' => 'pendiente']);
 
-    // Grupo FUNDAE en curso que Moodle no tiene (dos participantes en el grupo)
-    Grupo::create(['grupo_id' => '1', 'codigo_grupo' => '7', 'codigo_grupo_accion_formativa' => '500', 'cif' => 'B88888888',
-        'denominacion' => 'B88888888 OCHO SL Ana Ruiz Excel 40h T1D', 'inicio' => '2026-12-01', 'fin' => '2026-12-31',
-        'estado' => 'Válido', 'numero_participantes' => 2]);
-
-    // Grupo del Panel con un alumno aún sin matricular en Moodle
-    $g = GrupoFormativo::factory()->create(['fecha_inicio' => '2026-12-20', 'fecha_fin' => '2027-01-20', 'estado' => 'comunicado']);
-    $alumno = Alumno::factory()->create(['email' => 'pendiente@example.com']);
-    $pivot = GrupoFormativoAlumno::create(['grupo_formativo_id' => $g->id, 'alumno_id' => $alumno->id, 'estado_moodle' => 'pendiente']);
-
-    // Grupo del Panel matriculado (con usuario y curso de Moodle) que aún no está en el índice: se piden sus notas
+    // Matriculado desde el Panel después de la última captura del índice: se piden sus notas
+    informesIndice('otro@example.com', 1, 99, [], ['capturado_en' => now()->subHours(8), 'ultimo_acceso' => '2026-12-01']);
     $g2 = GrupoFormativo::factory()->create(['candidato_id' => $g->candidato_id, 'moodle_course_id' => 30,
         'fecha_inicio' => '2026-12-01', 'fecha_fin' => '2026-12-31']);
-    $alumno2 = Alumno::factory()->create(['email' => 'nuevo@example.com']);
-    $pivot2 = GrupoFormativoAlumno::create(['grupo_formativo_id' => $g2->id, 'alumno_id' => $alumno2->id,
-        'moodle_user_id' => 9, 'estado_moodle' => 'matriculado']);
-
-    // Grupo cancelado: no sale
-    $g3 = GrupoFormativo::factory()->create(['candidato_id' => $g->candidato_id, 'estado' => 'cancelado']);
-    GrupoFormativoAlumno::create(['grupo_formativo_id' => $g3->id, 'alumno_id' => Alumno::factory()->create()->id, 'estado_moodle' => 'pendiente']);
+    $pivot2 = GrupoFormativoAlumno::create(['grupo_formativo_id' => $g2->id,
+        'alumno_id' => Alumno::factory()->create(['email' => 'nuevo@example.com'])->id, 'moodle_user_id' => 9, 'estado_moodle' => 'matriculado']);
 
     informesFakeMoodle([9 => [55, 8]], [9 => [30 => 70]]);
-    $s = informesSync();
-
-    $fundae = Informe::where('origen_clave', 'grupo:500/7')->first();
-    expect($fundae->aviso_moodle)->toBe(Informe::AVISO_NO_LOCALIZADO)
-        ->and($fundae->estado)->toBe(Informe::ESTADO_EN_CURSO)
-        ->and($fundae->empresa_nombre)->toBe('OCHO SL')
-        ->and($fundae->nombre_completo)->toBe('OCHO SL Ana Ruiz (2 participantes)')
-        ->and($fundae->nunca_entro)->toBeFalse();
-
-    $pend = Informe::where('origen_clave', 'pivot:'.$pivot->id)->first();
-    expect($pend->aviso_moodle)->toBe(Informe::AVISO_PENDIENTE_MATRICULAR)
-        ->and($pend->estado)->toBe(Informe::ESTADO_PENDIENTE);
+    informesSync();
 
     $nuevo = Informe::where('origen_clave', 'pivot:'.$pivot2->id)->first();
-    expect($nuevo->aviso_moodle)->toBeNull()
+    expect(Informe::count())->toBe(2)
+        ->and($nuevo->aviso_moodle)->toBeNull()
         ->and($nuevo->progreso_pct)->toBe(70.0)
-        ->and($nuevo->nota_total)->toBe(55.0)
         ->and($nuevo->resultado)->toBe(Informe::RESULTADO_APROBADO);
+});
 
+it('sin fechas: activa en Moodle es en curso y caducada es finalizado con su resultado', function () {
+    informesIndice('activa@example.com', 1, 10, [], ['activa' => true, 'ultimo_acceso' => '2026-12-01']);
+    informesIndice('aprobada@example.com', 2, 10, [], ['activa' => false, 'ultimo_acceso' => '2026-05-01']);
+    informesIndice('suspensa@example.com', 3, 10, [], ['activa' => false, 'ultimo_acceso' => '2026-05-01']);
+    informesIndice('estrena@example.com', 4, 10, [], ['activa' => true]);       // nunca ha entrado
+    informesIndice('vieja@example.com', 5, 10, [], ['activa' => false]);        // caducada sin entrar: no se sabe el año
+    informesIndice('pasada@example.com', 6, 10, [], ['activa' => false, 'ultimo_acceso' => '2024-05-01']);
+
+    informesFakeMoodle([2 => [80, 9], 3 => [20, null]]);
+    $s = informesSync();
+
+    $f = fn (int $uid) => Informe::where('moodle_user_id', $uid)->first();
+    expect($f(1)->estado)->toBe(Informe::ESTADO_EN_CURSO)
+        ->and($f(2)->estado)->toBe(Informe::ESTADO_FINALIZADO)
+        ->and($f(2)->resultado)->toBe(Informe::RESULTADO_APROBADO)
+        ->and($f(3)->resultado)->toBe(Informe::RESULTADO_NO_APROBADO)
+        ->and($f(4)->nunca_entro)->toBeTrue()
+        ->and($f(5))->toBeNull()
+        ->and($f(6))->toBeNull()
+        ->and($s['sin_empresa'])->toBe(4)
+        ->and(Informe::query()->delAnio(2026)->count())->toBe(4)
+        ->and(Informe::query()->delAnio(2025)->count())->toBe(0);
+});
+
+it('grupo de varios alumnos: una fila por alumno, y aparte "2 de 3" si falta alguien', function () {
+    \App\Models\AccionFormativa::factory()->create(['numero_accion' => 500, 'denominacion' => 'Excel avanzado 40h m']);
+    informesGrupoFundae('500', '7', 'B88888888', '2026-12-01', '2026-12-31')->update(['numero_participantes' => 3]);
+    foreach ([1, 2, 3] as $uid) {
+        informesIndice("a{$uid}@example.com", $uid, 10, ['0500 / 07'], ['activa' => true]);   // código con ceros
+    }
+    informesFakeMoodle([]);
+
+    $s = informesSync();
     expect(Informe::count())->toBe(3)
-        ->and($s['sin_moodle'])->toBe(3);
+        ->and(Informe::pluck('codigo_grupo')->unique()->all())->toBe(['500/7'])
+        ->and(Informe::pluck('empresa_cif')->unique()->all())->toBe(['B88888888'])
+        ->and($s['grupos_con_faltas'])->toBe(0);
 
-    // En la pantalla: KPI "Sin datos de Moodle" con el aviso; no cuentan como "nunca ha entrado"
+    MoodleMatriculaIndex::where('moodle_user_id', 3)->delete();
+    \App\Models\ParticipanteBonificado::create(['nif_participante' => '33333333P', 'nombre' => 'ROSA GIL MAS', 'cif' => 'B88888888', 'id_codigo_grupo' => '(1) 500/7']);
+    $s = informesSync();
+
+    $falta = Informe::where('origen_clave', 'falta:500/7')->first();
+    expect($s['grupos_con_faltas'])->toBe(1)
+        ->and($s['alumnos_que_faltan'])->toBe(1)
+        ->and($s['guardadas'])->toBe(2)
+        ->and($falta->num_participantes)->toBe(3)
+        ->and($falta->num_en_moodle)->toBe(2)
+        ->and($falta->aviso_detalle)->toBe(['encontrados' => ['Nombre1 Apellido1', 'Nombre2 Apellido2'], 'faltan' => ['Rosa Gil Mas']]);
+
+    // Aparte: no está en la lista ni en los totales
     Livewire::actingAs(User::factory()->create())->test(InformesIndex::class)
-        ->call('abrirVista', 'sin_moodle')
-        ->assertSee('No localizado en Moodle')
-        ->assertSee('Pendiente de matricular en Moodle')
-        ->assertDontSee('nuevo@example.com');
-    expect(Informe::nuncaEntro()->count())->toBe(0);
+        ->assertViewHas('kpis', fn ($k) => $k['total'] === 2 && $k['en_curso'] === 2 && $k['sin_matricular'] === 1 && $k['alumnos_que_faltan'] === 1)
+        ->assertDontSee('Rosa Gil Mas')
+        ->call('abrirVista', 'sin_matricular')
+        ->assertSee('2 de 3 en Moodle')
+        ->assertSee('Rosa Gil Mas')
+        ->call('exportar')
+        ->assertFileDownloaded();
+});
+
+it('sincronizar una sola empresa no crea faltas falsas ni borra las de otras', function () {
+    informesGrupoFundae('600', '1', 'B10000001', '2026-12-01', '2026-12-31');
+    informesGrupoFundae('600', '2', 'B20000002', '2026-12-01', '2026-12-31');
+    informesGrupoFundae('600', '3', 'B30000003', '2026-12-01', '2026-12-31');
+    informesIndice('a@example.com', 1, 10, ['600/1']);
+    informesIndice('b@example.com', 2, 10, ['600/2']);
+    informesFakeMoodle([]);
+
+    informesSync();
+    informesSync('B10000001');
+
+    expect(Informe::whereNotNull('aviso_moodle')->pluck('origen_clave')->all())->toBe(['falta:600/3'])
+        ->and(Informe::query()->alumnos()->count())->toBe(2);
+});
+
+it('localiza al alumno del grupo por DNI o por nombre, y ante la duda no lo asigna', function () {
+    \App\Models\AccionFormativa::factory()->create(['numero_accion' => 700, 'denominacion' => 'Excel avanzado 40h m']);
+    $curso = ['curso_fullname' => 'Excel avanzado (Prof. David)', 'activa' => true, 'ultimo_acceso' => '2026-12-10'];
+    $grupo = fn (string $n, string $alumno) => informesGrupoFundae('700', $n, "B7000000{$n}", '2026-12-01', '2026-12-31')
+        ->update(['denominacion' => "B7000000{$n} EMPRESA SL {$alumno} Excel avanzado 40h T1D"]);
+
+    // 1) DNI del participante → email de su ficha
+    $grupo('1', 'Otra Cosa');
+    \App\Models\ParticipanteBonificado::create(['nif_participante' => '44444444A', 'nombre' => 'EVA SOL', 'id_codigo_grupo' => '(1) 700/1']);
+    Alumno::factory()->create(['nif' => '44444444A', 'email' => 'eva@example.com']);
+    informesIndice('eva@example.com', 1, 10, [], ['nombre' => 'Eva', 'apellidos' => 'Sol'] + $curso);
+
+    // 2) Nombre en la denominación
+    $grupo('2', 'Luis Peña Ros');
+    informesIndice('luis@example.com', 2, 10, [], ['nombre' => 'Luis', 'apellidos' => 'Peña Ros'] + $curso);
+
+    // 3) Dos alumnos con el mismo nombre: dudoso
+    $grupo('3', 'Ana Ruiz Gil');
+    informesIndice('ana1@example.com', 3, 10, [], ['nombre' => 'Ana', 'apellidos' => 'Ruiz Gil'] + $curso);
+    informesIndice('ana2@example.com', 4, 10, [], ['nombre' => 'Ana', 'apellidos' => 'Ruiz Gil'] + $curso);
+
+    // 4) El nombre coincide pero en otro curso: no es ese grupo
+    $grupo('4', 'Joan Mir Pou');
+    informesIndice('joan@example.com', 5, 20, [], ['nombre' => 'Joan', 'apellidos' => 'Mir Pou', 'curso_fullname' => 'Word básico'] + $curso);
+
+    informesFakeMoodle([]);
+    informesSync();
+
+    $codigo = fn (int $uid) => Informe::where('moodle_user_id', $uid)->value('codigo_grupo');
+    expect($codigo(1))->toBe('700/1')
+        ->and($codigo(2))->toBe('700/2')
+        ->and($codigo(3))->toBeNull()
+        ->and($codigo(4))->toBeNull()
+        ->and($codigo(5))->toBeNull()
+        ->and(Informe::whereNotNull('aviso_moodle')->orderBy('origen_clave')->pluck('origen_clave')->all())->toBe(['falta:700/3', 'falta:700/4']);
+});
+
+it('muestra autónomos y particulares matriculados en Moodle aunque no tengan acción/grupo', function () {
+    $alumno = Alumno::factory()->create(['email' => 'auto@example.com']);
+    $base = ['candidato_id' => \App\Models\Candidato::factory()->create()->id,
+        'accion_formativa_id' => \App\Models\AccionFormativa::factory()->create()->id, 'moodle_course_id' => 10, 'tutor_id' => \App\Models\Tutor::factory()->create()->id,
+        'fecha_inicio' => '2026-12-01', 'fecha_fin' => '2026-12-31', 'estado' => 'matriculado'];
+    \App\Models\MatriculaAutonoma::create($base + ['alumno_id' => $alumno->id, 'moodle_user_id' => 1, 'modalidad' => 'autonomo_2x1']);
+    \App\Models\MatriculaAutonoma::create($base + ['alumno_id' => Alumno::factory()->create(['email' => 'part@example.com'])->id,
+        'moodle_user_id' => 2, 'modalidad' => 'particular']);
+    informesIndice('auto@example.com', 1, 10);
+    informesIndice('part@example.com', 2, 10);
+    informesFakeMoodle([]);
+    informesSync();
+
+    expect(Informe::orderBy('moodle_user_id')->pluck('modalidad')->all())->toBe(['autonomo', 'particular'])
+        ->and(Informe::pluck('estado')->unique()->all())->toBe([Informe::ESTADO_EN_CURSO]);
+});
+
+it('si el alumno repite aula con dos grupos, usa el más reciente ya empezado', function () {
+    informesGrupoFundae('800', '1', 'B80000001', '2026-02-01', '2026-03-01');
+    informesGrupoFundae('800', '2', 'B80000001', '2026-12-01', '2026-12-31');
+    informesIndice('a@example.com', 1, 10, ['800/1', '800/2'], ['activa' => true, 'ultimo_acceso' => '2026-12-10']);
+    informesFakeMoodle([]);
+    informesSync();
+
+    expect(Informe::sole()->codigo_grupo)->toBe('800/2')
+        ->and(Informe::sole()->estado)->toBe(Informe::ESTADO_EN_CURSO);
+});
+
+it('el índice guarda si la matrícula sigue activa y descarta a los profesores y la portada del sitio', function () {
+    Http::fake(function ($request) {
+        parse_str($request->body(), $d);
+        $opciones = collect($d['options'] ?? [])->pluck('value', 'name');
+        $activas = $opciones->get('onlyactive') === '1';
+        $u = fn (int $id, string $rol) => ['id' => $id, 'email' => "u{$id}@example.com", 'customfields' => [['shortname' => 'CIF', 'value' => ' b-12345678 '], ['shortname' => 'Grupo_formativo', 'value' => '0151/63']], 'firstname' => 'U', 'lastname' => (string) $id, 'roles' => [['shortname' => $rol]]];
+
+        return match ($d['wsfunction'] ?? '') {
+            'core_course_get_courses_by_field' => Http::response(['courses' => [
+                ['id' => 1, 'fullname' => 'Portada del sitio', 'format' => 'site'], ['id' => 10, 'fullname' => 'Excel']]]),
+            'core_enrol_get_enrolled_users' => Http::response($opciones->has('withcapability') ? [['id' => 3, 'username' => 'tutor']] : ($activas ? [$u(1, 'student'), $u(3, 'editingteacher')]
+                : [$u(1, 'student'), $u(2, 'student'), $u(3, 'editingteacher')])),
+            default => Http::response([]),
+        };
+    });
+    $this->artisan('encuestas-calidad:snapshot-moodle')->assertSuccessful();
+
+    expect(MoodleMatriculaIndex::orderBy('moodle_user_id')->get()->mapWithKeys(fn ($m) => [$m->moodle_user_id => $m->activa])->all())
+        ->toBe([1 => true, 2 => false])
+        ->and(MoodleMatriculaIndex::first()->ficha_cif)->toBe('B12345678')
+        ->and(MoodleMatriculaIndex::first()->ficha_grupo)->toBe('151/63');
+});
+
+it('lee de Moodle las fechas de cada matrícula y, sin ellas, sigue funcionando', function () {
+    config(['informes_moodle.reporte_fechas_id' => 5]);
+    $fila = fn (int $uid, string $ini, string $fin) => ['columns' => [
+        '<a href="https://aula.test/course/view.php?id=10">Excel</a>',
+        '<a href="https://aula.test/user/profile.php?id='.$uid.'">Alumno '.$uid.'</a>', 'Matriculación manual', $ini, $fin]];
+    $cabeceras = ['Nombre completo del curso con enlace', 'Nombre completo con enlace', 'Nombre', 'Fecha de inicio de la matriculación', 'Fecha de fin de la matriculación'];
+    $falla = false;
+    Http::fake(function ($request) use ($fila, &$cabeceras, &$falla) {
+        parse_str($request->body(), $d);
+        $opciones = collect($d['options'] ?? [])->pluck('value', 'name');
+
+        return match ($d['wsfunction'] ?? '') {
+            'core_reportbuilder_retrieve_report' => Http::response($falla
+                ? ['exception' => 'x', 'errorcode' => 'accessexception', 'message' => 'No permitido']
+                : ['data' => ['headers' => $cabeceras, 'totalrowcount' => 4, 'rows' => [
+                    $fila(1, 'martes, 1 de diciembre de 2026, 00:00', 'viernes, 1 de enero de 2027, 00:59'),
+                    $fila(2, 'Wednesday, 4 March 2026, 12:00 AM', 'Friday, 3 April 2026, 11:59 PM'),
+                    $fila(3, 'miércoles, 22 de junio de 2022, 06:00', 'sábado, 13 de agosto de 2022, 00:59'),
+                    $fila(4, 'miércoles, 22 de junio de 2022, 06:00', '')]]]),
+            'core_course_get_courses_by_field' => Http::response(['courses' => [['id' => 10, 'fullname' => 'Excel']]]),
+            'core_enrol_get_enrolled_users' => Http::response($opciones->has('withcapability') ? []
+                : array_map(fn ($i) => ['id' => $i, 'email' => "u{$i}@example.com"], [1, 2, 3, 4])),
+            default => Http::response([]),
+        };
+    });
+
+    // Con un fallo de permisos el índice se crea igual, sin fechas
+    $falla = true;
+    $this->artisan('encuestas-calidad:snapshot-moodle')->expectsOutputToContain('No se pudieron leer las fechas')->assertSuccessful();
+    expect(MoodleMatriculaIndex::count())->toBe(4)->and(MoodleMatriculaIndex::whereNotNull('matricula_inicio')->count())->toBe(0);
+    informesSync();
+    expect(Informe::count())->toBe(4);   // activas sin fechas y sin estrenar: todas parecen de ahora
+
+    $falla = false;
+    $this->artisan('encuestas-calidad:snapshot-moodle')->assertSuccessful();
+    informesSync();
+
+    // El 3 (2022) y el 4 (2022, sin fin) no son de este año y desaparecen
+    $f = Informe::orderBy('moodle_user_id')->get()->keyBy('moodle_user_id');
+    expect($f->keys()->all())->toBe([1, 2])
+        ->and($f[1]->estado)->toBe(Informe::ESTADO_EN_CURSO)
+        ->and($f[1]->fecha_inicio->toDateString())->toBe('2026-12-01')
+        ->and($f[1]->fecha_fin->toDateString())->toBe('2026-12-31')
+        ->and($f[1]->fechas_origen)->toBe('moodle')
+        ->and($f[2]->estado)->toBe(Informe::ESTADO_FINALIZADO)
+        ->and($f[2]->fecha_fin->toDateString())->toBe('2026-04-03');
+
+    // Columna de inicio de «Finalización del curso» (mismo nombre, vacía): aviso claro
+    $m = Mockery::mock(\Modules\Moodle\Services\MoodleService::class);
+    $m->shouldReceive('getReporteMoodle')->andReturn(['headers' => $cabeceras, 'total' => 1,
+        'rows' => [$fila(1, '', 'viernes, 1 de enero de 2027, 00:59')['columns']]]);
+    expect(fn () => (new \App\Services\Webcurso\MoodleFechasMatricula($m))->leer(5))->toThrow(RuntimeException::class, 'Inscripción');
+
+    // Informe mal configurado: aviso claro
+    $cabeceras = ['Curso', 'Alumno', 'Nombre', 'Otra', 'Otra más'];
+    $this->artisan('encuestas-calidad:snapshot-moodle')->expectsOutputToContain('Fecha de inicio de la matriculación')->assertSuccessful();
+});
+
+it('la empresa sale de la ficha del Panel (encomienda) y, si no hay, del CIF de la ficha de Moodle', function () {
+    $encomienda = Empresa::factory()->create(['cif' => 'B91000001', 'razon_social' => 'ENCOMIENDA SL']);
+    Empresa::factory()->create(['cif' => 'B91000002', 'razon_social' => 'MOODLE SL']);
+    Alumno::factory()->create(['email' => 'panel@example.com', 'empresa_id' => $encomienda->id]);
+    $extra = ['activa' => true, 'ultimo_acceso' => '2026-12-01', 'ficha_cif' => 'B91000002'];
+    informesIndice('panel@example.com', 1, 10, [], $extra);
+    informesIndice('moodle@example.com', 2, 10, [], $extra);
+    informesIndice('otro@example.com', 3, 10, [], ['ficha_cif' => 'B91000003'] + $extra);
+    informesFakeMoodle([]);
+    informesSync();
+
+    $f = Informe::all()->keyBy('moodle_user_id');
+    expect($f[1]->empresa_nombre)->toBe('ENCOMIENDA SL')
+        ->and($f[2]->empresa_nombre)->toBe('MOODLE SL')
+        ->and($f[2]->empresa_origen)->toBe('ficha_moodle')
+        ->and($f[3]->empresa_nombre)->toBe('B91000003');   // CIF sin razón social conocida
+});
+
+it('localiza el grupo por la ficha de Moodle o por las fechas de la matrícula, siempre confirmándolo', function () {
+    informesGrupoFundae('900', '1', 'B92000001', '2026-12-01', '2026-12-31');
+    informesGrupoFundae('900', '2', 'B92000002', '2026-11-01', '2026-11-30')->update(['denominacion' => 'B92000002 DOS SL Eva Sol Mar Excel 40h T1D']);
+    informesGrupoFundae('900', '3', 'B92000003', '2026-11-01', '2026-11-30');
+    $dic = ['matricula_inicio' => '2026-12-01', 'matricula_fin' => '2026-12-31', 'activa' => true];
+    $nov = ['matricula_inicio' => '2026-11-01', 'matricula_fin' => '2026-11-30', 'activa' => false, 'ultimo_acceso' => '2026-11-20'];
+
+    informesIndice('ficha@example.com', 1, 10, [], ['ficha_grupo' => '900/1'] + $dic);
+    informesIndice('ficha@example.com', 1, 20, [], ['ficha_grupo' => '900/1'] + $nov);      // otro curso suyo: la ficha no vale
+    informesIndice('eva@example.com', 2, 10, [], ['nombre' => 'Eva', 'apellidos' => 'Sol Mar'] + $nov);   // fechas + nombre
+    informesIndice('cif@example.com', 3, 10, [], ['ficha_cif' => 'B92000003'] + $nov);      // fechas + CIF
+    informesIndice('duda@example.com', 4, 10, [], $nov);                                     // solo fechas: no basta
+    informesFakeMoodle([]);
+    $s = informesSync();
+
+    $codigo = fn (int $uid, int $cid = 10) => Informe::where('moodle_user_id', $uid)->where('moodle_course_id', $cid)->value('codigo_grupo');
+    expect($codigo(1))->toBe('900/1')
+        ->and($codigo(1, 20))->toBeNull()
+        ->and($codigo(2))->toBe('900/2')
+        ->and($codigo(3))->toBe('900/3')
+        ->and($codigo(4))->toBeNull()
+        ->and($s['grupos_con_faltas'])->toBe(0);
 });
 
 it('filtra por empresa y año, y descarga el Excel', function () {

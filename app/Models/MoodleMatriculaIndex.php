@@ -27,6 +27,11 @@ class MoodleMatriculaIndex extends Model
         'curso_startdate',
         'curso_enddate',
         'ultimo_acceso',
+        'activa',
+        'matricula_inicio',
+        'matricula_fin',
+        'ficha_cif',
+        'ficha_grupo',
         'tutor_label',
         'capturado_en',
     ];
@@ -51,6 +56,9 @@ class MoodleMatriculaIndex extends Model
         'curso_startdate'  => 'date',
         'curso_enddate'    => 'date',
         'ultimo_acceso'    => 'date',
+        'activa'           => 'boolean',
+        'matricula_inicio' => 'date',
+        'matricula_fin'    => 'date',
         'capturado_en'     => 'datetime',
     ];
 }

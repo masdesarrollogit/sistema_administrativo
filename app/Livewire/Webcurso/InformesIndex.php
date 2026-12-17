@@ -33,7 +33,8 @@ class InformesIndex extends Component
         'pendiente_inicio' => 'Pendiente de inicio',
         'sin_fechas' => 'Fechas desconocidas',
         'aulasystem' => 'Aulasystem (consultar allí)',
-        'sin_moodle' => 'Sin datos de Moodle (no localizado / sin matricular)',
+        'sin_empresa' => 'Sin empresa identificada',
+        'sin_matricular' => 'Aparte: posibles sin matricular',
     ];
 
     #[Url(except: '')]
@@ -110,8 +111,8 @@ class InformesIndex extends Component
             $s = app(InformeAlumnosSincronizador::class)->sincronizar((int) $this->anio, $cif);
             $this->flash(($cif ? "Empresa {$cif}: " : '')."{$s['guardadas']} matrículas actualizadas desde Moodle "
                 ."({$s['en_curso']} en curso, {$s['finalizadas']} finalizadas)"
-                .($s['sin_moodle'] ? ", {$s['sin_moodle']} del Panel o FUNDAE sin datos de Moodle" : '')
-                .($s['aulasystem'] ? " y {$s['aulasystem']} de Aulasystem como referencia." : '.'));
+                .($s['aulasystem'] ? " y {$s['aulasystem']} de Aulasystem como referencia." : '.')
+                .($s['grupos_con_faltas'] ? " Posibles sin matricular: {$s['alumnos_que_faltan']} en {$s['grupos_con_faltas']} grupos." : ''));
         } catch (Throwable $e) {
             report($e);
             $this->flash('No se pudo leer Moodle: '.$e->getMessage(), true);
@@ -164,19 +165,25 @@ class InformesIndex extends Component
                 ->orWhere('empresa_nombre', 'like', $t)->orWhere('empresa_cif', 'like', $t)));
     }
 
+    /** Todas las vistas son de alumnos; solo «sin_matricular» es de grupos y va aparte. */
     public static function aplicarVista(Builder $q, string $vista): Builder
     {
+        if ($vista === 'sin_matricular') {
+            return $q->where('aviso_moodle', Informe::AVISO_SIN_MATRICULAR);
+        }
+        $q->alumnos();
+
         return match ($vista) {
             'en_curso' => $q->where('estado', Informe::ESTADO_EN_CURSO),
             'nunca_entro' => $q->nuncaEntro(),
             'finalizado' => $q->where('estado', Informe::ESTADO_FINALIZADO),
             'aprobado' => $q->where('estado', Informe::ESTADO_FINALIZADO)->where('resultado', Informe::RESULTADO_APROBADO),
             'no_aprobado' => $q->where('estado', Informe::ESTADO_FINALIZADO)->where('resultado', Informe::RESULTADO_NO_APROBADO),
-            'sin_dato' => $q->where('estado', Informe::ESTADO_FINALIZADO)->where('plataforma', Informe::PLATAFORMA_MOODLE)->whereNull('aviso_moodle')->where(fn ($w) => $w->whereNull('resultado')->orWhere('resultado', Informe::RESULTADO_SIN_DATO)),
+            'sin_dato' => $q->where('estado', Informe::ESTADO_FINALIZADO)->where('plataforma', Informe::PLATAFORMA_MOODLE)->where(fn ($w) => $w->whereNull('resultado')->orWhere('resultado', Informe::RESULTADO_SIN_DATO)),
             'pendiente_inicio' => $q->where('estado', Informe::ESTADO_PENDIENTE),
             'sin_fechas' => $q->where('estado', Informe::ESTADO_SIN_FECHAS),
             'aulasystem' => $q->where('plataforma', Informe::PLATAFORMA_AULASYSTEM),
-            'sin_moodle' => $q->where('plataforma', Informe::PLATAFORMA_MOODLE)->whereNotNull('aviso_moodle'),
+            'sin_empresa' => $q->deEmpresa('__sin__'),
             default => $q,
         };
     }
@@ -224,8 +231,8 @@ class InformesIndex extends Component
             'finalizados' => $finalizados->count(),
             'aprobados' => $finalizados->where('resultado', Informe::RESULTADO_APROBADO)->count(),
             'no_aprobados' => $finalizados->where('resultado', Informe::RESULTADO_NO_APROBADO)->count(),
-            // Aulasystem y los que no están en Moodle no salen en el PDF (no hay progreso que enseñar)
-            'fuera' => (clone $todas)->where(fn ($w) => $w->where('plataforma', '!=', Informe::PLATAFORMA_MOODLE)->orWhereNotNull('aviso_moodle'))->count(),
+            // Aulasystem no sale en el PDF (no hay progreso que enseñar)
+            'fuera' => (clone $todas)->alumnos()->where('plataforma', '!=', Informe::PLATAFORMA_MOODLE)->count(),
         ];
     }
 
@@ -235,44 +242,57 @@ class InformesIndex extends Component
     {
         $filas = $this->filteredQuery()->get();
 
-        $spreadsheet = new Spreadsheet;
-        $sheet = $spreadsheet->getActiveSheet();
-        $sheet->setTitle('Informe '.$this->anio);
+        if ($this->vista === 'sin_matricular') {
+            return $this->descargarExcel(
+                ['Estado', 'Empresa', 'CIF', 'Acción/Grupo', 'Curso', 'Inicio', 'Fin', 'Participantes FUNDAE', 'En Moodle', 'Faltan', 'Encontrados', 'Nombres que faltan'],
+                $filas->map(fn ($f) => [
+                    $f->estado_label, $f->empresa_nombre, $f->empresa_cif, $f->codigo_grupo, $f->curso_nombre,
+                    $f->fecha_inicio?->format('d/m/Y'), $f->fecha_fin?->format('d/m/Y'),
+                    $f->num_participantes, (string) $f->num_en_moodle, $f->num_participantes - $f->num_en_moodle,
+                    implode(', ', $f->aviso_detalle['encontrados'] ?? []),
+                    implode(', ', $f->aviso_detalle['faltan'] ?? []) ?: $f->nombre,
+                ]));
+        }
 
         $cab = ['Plataforma', 'Estado', 'Resultado', 'Nombre', 'Apellidos', 'Email', 'Empresa', 'CIF', 'Tipo', 'Curso', 'Acción/Grupo',
             'Tutor', 'Inicio', 'Fin', 'Último acceso al curso', 'Progreso %', 'Nota', 'Cuestionario final',
             'Origen empresa', 'Origen fechas', 'Fuente del resultado', 'Actualizado'];
+
+        return $this->descargarExcel($cab, $filas->map(fn ($f) => [
+            $f->esAulasystem() ? 'Aulasystem (consultar allí)' : 'Moodle',
+            $f->estado_label,
+            $f->resultado_label,
+            $f->nombre,
+            $f->apellidos,
+            $f->email,
+            $f->empresa_nombre,
+            $f->empresa_cif,
+            $f->modalidad_label,
+            $f->curso_nombre,
+            $f->codigo_grupo,
+            $f->tutor_nombre,
+            $f->fecha_inicio?->format('d/m/Y'),
+            $f->fecha_fin?->format('d/m/Y'),
+            $f->sinDatosDeProgreso() ? '' : ($f->ultimo_acceso?->format('d/m/Y') ?? ($f->tieneActividad() ? 'Sin registro' : 'Nunca')),
+            $f->progreso_pct,
+            $f->nota_total,
+            $f->cuestionario_final === null ? '' : ($f->cuestionario_final ? 'Sí' : 'No'),
+            $f->empresa_origen,
+            $f->fechas_origen,
+            $f->resultado_fuente,
+            $f->actualizado_en?->timezone('Europe/Madrid')->format('d/m/Y H:i'),
+        ]));
+    }
+
+    protected function descargarExcel(array $cab, \Illuminate\Support\Collection $filas)
+    {
+        $spreadsheet = new Spreadsheet;
+        $sheet = $spreadsheet->getActiveSheet();
+        $sheet->setTitle('Informe '.$this->anio);
         $sheet->fromArray($cab, null, 'A1');
         $ultima = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex(count($cab));
         $sheet->getStyle("A1:{$ultima}1")->getFont()->setBold(true);
-
-        $i = 2;
-        foreach ($filas as $f) {
-            $sheet->fromArray([
-                $f->esAulasystem() ? 'Aulasystem (consultar allí)' : ($f->aviso_moodle ? 'Moodle · '.$f->aviso_moodle_label : 'Moodle'),
-                $f->estado_label,
-                $f->resultado_label,
-                $f->nombre,
-                $f->apellidos,
-                $f->email,
-                $f->empresa_nombre,
-                $f->empresa_cif,
-                $f->modalidad_label,
-                $f->curso_nombre,
-                $f->codigo_grupo,
-                $f->tutor_nombre,
-                $f->fecha_inicio?->format('d/m/Y'),
-                $f->fecha_fin?->format('d/m/Y'),
-                $f->sinDatosDeProgreso() ? '' : ($f->ultimo_acceso?->format('d/m/Y') ?? ($f->tieneActividad() ? 'Sin registro' : 'Nunca')),
-                $f->progreso_pct,
-                $f->nota_total,
-                $f->cuestionario_final === null ? '' : ($f->cuestionario_final ? 'Sí' : 'No'),
-                $f->empresa_origen,
-                $f->fechas_origen,
-                $f->resultado_fuente,
-                $f->actualizado_en?->timezone('Europe/Madrid')->format('d/m/Y H:i'),
-            ], null, 'A'.$i++);
-        }
+        $sheet->fromArray($filas->values()->all(), null, 'A2');
         for ($c = 1; $c <= count($cab); $c++) {
             $sheet->getColumnDimension(\PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($c))->setAutoSize(true);
         }
@@ -291,7 +311,7 @@ class InformesIndex extends Component
      */
     protected function opcionesEmpresas(): array
     {
-        $opciones = Informe::query()->delAnio((int) $this->anio)
+        $opciones = Informe::query()->alumnos()->delAnio((int) $this->anio)
             ->where(fn ($q) => $q->whereNotNull('empresa_cif')->orWhereNotNull('empresa_nombre'))
             ->selectRaw('empresa_cif, MAX(empresa_nombre) as nombre, COUNT(*) as total')
             ->groupBy('empresa_cif')
@@ -303,7 +323,7 @@ class InformesIndex extends Component
                 }
 
                 // Sin CIF (particulares con empresa declarada): una opción por nombre
-                return Informe::query()->delAnio((int) $this->anio)->whereNull('empresa_cif')->whereNotNull('empresa_nombre')
+                return Informe::query()->alumnos()->delAnio((int) $this->anio)->whereNull('empresa_cif')->whereNotNull('empresa_nombre')
                     ->selectRaw('empresa_nombre, COUNT(*) as total')->groupBy('empresa_nombre')->get()
                     ->map(fn ($n) => ['id' => 'n:'.$n->empresa_nombre, 'nombre' => $n->empresa_nombre.' (sin CIF)',
                         'total' => (int) $n->total, 'tutor' => null, 'categoria' => null])->all();
@@ -312,7 +332,7 @@ class InformesIndex extends Component
             ->values()
             ->all();
 
-        $sinEmpresa = Informe::query()->delAnio((int) $this->anio)->deEmpresa('__sin__')->count();
+        $sinEmpresa = Informe::query()->alumnos()->delAnio((int) $this->anio)->deEmpresa('__sin__')->count();
         if ($sinEmpresa) {
             array_unshift($opciones, ['id' => '__sin__', 'nombre' => '— Sin empresa identificada', 'total' => $sinEmpresa, 'tutor' => null, 'categoria' => null]);
         }
@@ -345,7 +365,9 @@ class InformesIndex extends Component
         foreach (array_keys(self::VISTAS) as $v) {
             $kpis[$v] = static::aplicarVista(clone $base, $v)->count();
         }
-        $kpis['total'] = (clone $base)->count();
+        $kpis['total'] = static::aplicarVista(clone $base, '')->count();
+        $kpis['alumnos_que_faltan'] = (int) static::aplicarVista(clone $base, 'sin_matricular')
+            ->sum(\Illuminate\Support\Facades\DB::raw('num_participantes - num_en_moodle'));
         $conResultado = $kpis['aprobado'] + $kpis['no_aprobado'];
         $kpis['pct_aprobados'] = $conResultado ? round($kpis['aprobado'] * 100 / $conResultado) : null;
 

@@ -322,17 +322,39 @@ class MoodleService
      * @param string[] $userfields Campos de usuario a devolver
      * @return array Lista de usuarios (cada uno con las claves de $userfields)
      */
-    public function getEnrolledUsersBasic(int $courseId, array $userfields = ['id', 'email', 'lastcourseaccess']): array
+    public function getEnrolledUsersBasic(int $courseId, array $userfields = ['id', 'email', 'lastcourseaccess'], bool $soloActivas = false): array
     {
         $params = [
             'courseid'          => $courseId,
-            'options[0][name]'  => 'onlyactive', 'options[0][value]' => '0',
+            'options[0][name]'  => 'onlyactive', 'options[0][value]' => $soloActivas ? '1' : '0',
             'options[1][name]'  => 'userfields', 'options[1][value]' => implode(',', $userfields),
         ];
 
         $result = $this->call('core_enrol_get_enrolled_users', $params);
 
         return is_array($result) ? $result : [];
+    }
+
+    /**
+     * Una página de un informe personalizado de Moodle (Constructor de informes). Las celdas
+     * llegan como texto ya formateado, en el orden de las columnas del informe.
+     *
+     * @return array{headers: string[], rows: array<int, string[]>, total: int}
+     */
+    public function getReporteMoodle(int $reporteId, int $pagina = 0, int $porPagina = 1000): array
+    {
+        $result = $this->call('core_reportbuilder_retrieve_report', [
+            'reportid' => $reporteId,
+            'page' => $pagina,
+            'perpage' => $porPagina,
+        ]);
+        $data = $result['data'] ?? [];
+
+        return [
+            'headers' => $data['headers'] ?? [],
+            'rows' => array_map(fn ($r) => $r['columns'] ?? [], $data['rows'] ?? []),
+            'total' => (int) ($data['totalrowcount'] ?? 0),
+        ];
     }
 
     /**
