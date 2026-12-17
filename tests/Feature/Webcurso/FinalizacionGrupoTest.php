@@ -85,6 +85,14 @@ it('lee la cofinanciación de la empresa tanto en fracción (0,40) como en punto
         ->and(FinalizacionGrupoService::porcentajeCofinanciacion(null))->toBe(0.0);
 });
 
+it('detecta NIE por el formato X/Y/Z + 7 números + letra', function () {
+    expect(servicio()->tipoDocumento('X1234567L'))->toBe(60)
+        ->and(servicio()->tipoDocumento('y-1234567-x'))->toBe(60)
+        ->and(servicio()->tipoDocumento('Z 7654321 A'))->toBe(60)
+        ->and(servicio()->tipoDocumento('47279745W'))->toBe(10)
+        ->and(servicio()->tipoDocumento('AB123456'))->toBe(20);
+});
+
 it('normaliza tipo de documento y teléfono', function () {
     $s = servicio();
     expect($s->tipoDocumento('X1234567L'))->toBe(60)
@@ -120,8 +128,8 @@ it('prepara el borrador con los alumnos del grupo del Panel y genera un XML vál
     Storage::fake('local');
     $r = servicio()->generar([$fin]);
 
-    expect($r['xml'])->toContain('<idAccion>00241</idAccion>')
-        ->toContain('<idGrupo>00002</idGrupo>')
+    expect($r['xml'])->toContain('<idAccion>241</idAccion>')
+        ->toContain('<idGrupo>2</idGrupo>')
         ->toContain('<nif>12345678Z</nif>')
         ->toContain('<directos>450.00</directos>')
         ->toContain('<organizacion>45.00</organizacion>')
@@ -273,7 +281,7 @@ it('saca los participantes del índice de Moodle por el grupo acción/grupo y el
         ->and($p['12345678Z']->alumno_id)->toBe($isabel->id)
         ->and($p['12345678Z']->origen)->toBe('moodle')
         ->and($p['12345678Z']->diploma)->toBe('S')          // 80 puntos + cuestionario final
-        ->and($p->first(fn ($x) => str_starts_with($x->nif, 'SIN-NIF'))->diploma)->toBe('N');  // 40 puntos, sin cuestionario
+        ->and($p->first(fn ($x) => str_starts_with($x->nif, 'SIN-NIF'))->diploma)->toBe('N');  // 40 puntos, sin cuestionario: no aprobado → sin diploma
 
     // Resultado de Moodle visible y "Bonificar" propuesto: el no aprobado sale desmarcado
     $luis = $p->first(fn ($x) => str_starts_with($x->nif, 'SIN-NIF'));
@@ -359,9 +367,12 @@ it('si Moodle no responde, el diploma sale del historial de Reportes (snapshot a
 
     $p = servicio()->prepararBorrador(grupoFundae())->participantes->keyBy('nif');
 
-    expect($p['12345678Z']->diploma)->toBe('S')   // snapshot de Reportes
-        ->and($p['87654321X']->diploma)->toBe('S')  // email de felicitación R6
-        ->and($p['11111111H']->diploma)->toBe('N');
+    expect($p['12345678Z']->moodle_estado)->toBe('aprobado')   // snapshot de Reportes
+        ->and($p['87654321X']->moodle_estado)->toBe('aprobado')  // email de felicitación R6
+        ->and($p['11111111H']->moodle_estado)->not->toBe('aprobado')
+        ->and($p['12345678Z']->diploma)->toBe('S')
+        ->and($p['87654321X']->diploma)->toBe('S')
+        ->and($p['11111111H']->diploma)->toBe('N');  // solo los aprobados llevan diploma
 });
 
 it('reconoce al alumno por su nombre en la denominación del grupo', function () {
@@ -417,4 +428,19 @@ it('un grupo aparece cuando su último día ya pasó en hora de España, aunque 
     expect(servicio()->hoy()->toDateString())->toBe('2026-12-16')
         ->and(servicio()->queryPendientes()->pluck('grupo_id')->all())->toBe(['872330']);
     \Carbon\Carbon::setTestNow();
+});
+
+it('filtra por un día concreto de fin, incluidos los que terminan hoy', function () {
+    $this->travelTo(\Carbon\Carbon::parse('2026-12-17 10:00', 'Europe/Madrid'));
+    grupoFundae(['grupo_id' => '1', 'codigo_grupo' => '1', 'fin' => '2026-12-17', 'denominacion' => 'B11813672 HOY']);
+    grupoFundae(['grupo_id' => '2', 'codigo_grupo' => '2', 'fin' => '2026-12-16', 'denominacion' => 'B11813672 AYER']);
+
+    $c = Livewire::actingAs(User::factory()->create())->test(BonificacionesIndex::class);
+    $c->assertSee('B11813672 AYER')->assertDontSee('B11813672 HOY');   // sin fecha: solo los ya terminados
+
+    $c->call('finHoy')
+        ->assertSet('fechaFin', '2026-12-17')
+        ->assertSee('B11813672 HOY')->assertDontSee('B11813672 AYER');
+
+    $c->set('fechaFin', '2026-12-16')->assertSee('B11813672 AYER')->assertDontSee('B11813672 HOY');
 });

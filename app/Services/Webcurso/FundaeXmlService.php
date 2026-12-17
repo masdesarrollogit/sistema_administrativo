@@ -184,8 +184,8 @@ class FundaeXmlService
             $fin->loadMissing(['participantes', 'costes']);
 
             $grupo = $xml->addChild('grupo');
-            $grupo->addChild('idAccion', str_pad((string) $fin->numero_accion, 5, '0', STR_PAD_LEFT));
-            $grupo->addChild('idGrupo', str_pad((string) $fin->codigo_grupo, 5, '0', STR_PAD_LEFT));
+            $grupo->addChild('idAccion', (string) (int) $fin->numero_accion);   // sin ceros a la izquierda: 272, no 00272
+            $grupo->addChild('idGrupo', (string) (int) $fin->codigo_grupo);
 
             // El orden de los elementos lo impone el XSD (xs:sequence)
             // Solo los marcados para bonificar se comunican como finalizados

@@ -690,13 +690,14 @@ class FinalizacionGrupoService
         return strtoupper(preg_replace('/[^A-Za-z0-9]/', '', (string) $nif));
     }
 
-    /** 10 NIF, 60 NIE, 20 pasaporte / otros. */
+    /** 10 NIF, 60 NIE, 20 pasaporte / otros. NIE = X/Y/Z + 7 números + letra (o el antiguo X + 8 números + letra). */
     public function tipoDocumento(string $nif): int
     {
-        if (preg_match('/^[XYZ][0-9]{7}[A-Z]$/i', $nif)) {
+        $nif = $this->normalizarNif($nif);
+        if (preg_match('/^[XYZ][0-9]{7,8}[A-Z]$/', $nif)) {
             return 60;
         }
-        if (preg_match('/^[0-9]{8}[A-Z]$/i', $nif)) {
+        if (preg_match('/^[0-9]{8}[A-Z]$/', $nif)) {
             return 10;
         }
 

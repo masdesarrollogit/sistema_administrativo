@@ -33,6 +33,9 @@ class BonificacionesIndex extends Component
     public string $mesFin = '';            // YYYY-MM
 
     #[Url(except: '')]
+    public string $fechaFin = '';          // YYYY-MM-DD: un día concreto de fin
+
+    #[Url(except: '')]
     public string $semaforo = '';          // sin_preparar | rojo | ambar | verde
 
     /** @var array<int, string> ids de FinalizacionGrupo seleccionados para el lote */
@@ -53,15 +56,24 @@ class BonificacionesIndex extends Component
 
     public function updating($propiedad): void
     {
-        if (in_array($propiedad, ['vista', 'search', 'mesFin', 'semaforo'], true)) {
+        if (in_array($propiedad, ['vista', 'search', 'mesFin', 'fechaFin', 'semaforo'], true)) {
             $this->resetPage();
             $this->seleccion = [];
         }
     }
 
+    /** Atajo: grupos que terminan hoy (fecha de España). */
+    public function finHoy(): void
+    {
+        $this->fechaFin = app(FinalizacionGrupoService::class)->hoy()->toDateString();
+        $this->mesFin = '';
+        $this->resetPage();
+        $this->seleccion = [];
+    }
+
     public function limpiarFiltros(): void
     {
-        $this->reset(['search', 'mesFin', 'semaforo', 'seleccion']);
+        $this->reset(['search', 'mesFin', 'fechaFin', 'semaforo', 'seleccion']);
         $this->resetPage();
     }
 
@@ -177,12 +189,12 @@ class BonificacionesIndex extends Component
         $this->participantes = $fin->participantes->mapWithKeys(fn ($p) => [$p->id => [
             'nombre' => $p->nombre,
             'nif' => $p->nif,
-            'tipo_documento' => (int) $p->tipo_documento,
+            'tipo_documento' => (string) $this->tipoDocumentoDe($p->nif, $p->tipo_documento),
             'email' => $p->email,
             'telefono' => $p->telefono,
             'categoria_profesional' => $p->categoria_profesional,
             'nivel_estudios' => $p->nivel_estudios,
-            'diploma' => $p->diploma,
+            'diploma' => $p->diploma === 'S' ? 'S' : 'N',
             'erte' => $p->erte,
             'discapacidad' => $p->discapacidad,
             'afectado_terrorismo' => $p->afectado_terrorismo,
@@ -228,7 +240,7 @@ class BonificacionesIndex extends Component
                 $nif = $servicio->normalizarNif($p['nif'] ?? '');
                 FinalizacionGrupoParticipante::where('finalizacion_grupo_id', $fin->id)->whereKey($id)->update([
                     'nif' => $nif,
-                    'tipo_documento' => (int) ($p['tipo_documento'] ?: $servicio->tipoDocumento($nif)),
+                    'tipo_documento' => $this->tipoDocumentoDe($nif, $p['tipo_documento'] ?? null),
                     'email' => trim((string) ($p['email'] ?? '')) ?: null,
                     'telefono' => $servicio->normalizarTelefono($p['telefono'] ?? null),
                     'categoria_profesional' => ($p['categoria_profesional'] ?? '') !== '' ? (int) $p['categoria_profesional'] : null,
@@ -333,8 +345,27 @@ class BonificacionesIndex extends Component
     }
 
     /** Al marcar/desmarcar "Bonificar" cambian los participantes que cuentan: se recalculan los costes. */
+    /**
+     * Tipo de documento según el formato: NIF (8 números + letra) → 10, NIE (X/Y/Z + 7 números + letra) → 60.
+     * Si no tiene ninguno de los dos formatos se respeta lo elegido a mano (pasaporte = 20).
+     */
+    protected function tipoDocumentoDe(?string $nif, $actual): int
+    {
+        $tipo = app(FinalizacionGrupoService::class)->tipoDocumento((string) $nif);
+
+        return $tipo !== 20 ? $tipo : ((int) $actual ?: 20);
+    }
+
     public function updatedParticipantes($valor, $clave): void
     {
+        // Al teclear el documento se detecta solo si es NIF o NIE
+        if (str_ends_with((string) $clave, '.nif')) {
+            $id = explode('.', (string) $clave)[0];
+            if (isset($this->participantes[$id])) {
+                $this->participantes[$id]['tipo_documento'] = (string) $this->tipoDocumentoDe($valor, $this->participantes[$id]['tipo_documento'] ?? null);
+            }
+        }
+
         if (str_ends_with((string) $clave, '.bonificar') && $this->finalizacionId) {
             $this->recalcularCostes(true);
             session()->flash('ok-modal', 'Participantes a bonificar actualizados y costes recalculados.');
@@ -381,6 +412,7 @@ class BonificacionesIndex extends Component
     public function render(FinalizacionGrupoService $servicio)
     {
         $hoy = $servicio->hoy()->toDateString();   // hora de España
+        $fechaFin = preg_match('/^\d{4}-\d{2}-\d{2}$/', $this->fechaFin) ? $this->fechaFin : null;
 
         $q = Grupo::query()
             ->leftJoin('finalizaciones_grupo as f', 'f.grupo_fundae_id', '=', 'grupos.grupo_id')
@@ -407,7 +439,8 @@ class BonificacionesIndex extends Component
                                 ->orWhereIn('grupos.grupo_id', $servicio->gruposYaBonificados())),
             'no_bonificables' => $q->where('f.estado', FinalizacionGrupo::ESTADO_NO_BONIFICABLE),
             'todos'       => $q->whereIn('grupos.estado', ['Válido', 'Finalizado']),
-            default       => $q->where('grupos.estado', 'Válido')->whereDate('grupos.fin', '<', $hoy)
+            // Con una fecha concreta se incluyen también los que terminan hoy (aún no han pasado del todo)
+            default       => $q->where('grupos.estado', 'Válido')->whereDate('grupos.fin', $fechaFin ? '<=' : '<', $hoy)
                                 ->whereDate('grupos.fin', '>=', $servicio->inicioEjercicio()->toDateString())
                                 ->whereNotIn('grupos.grupo_id', $servicio->gruposYaBonificados())
                                 ->where(fn ($w) => $w->whereNull('f.estado')->orWhere('f.estado', FinalizacionGrupo::ESTADO_BORRADOR)),
@@ -429,6 +462,10 @@ class BonificacionesIndex extends Component
         if (preg_match('/^\d{4}-\d{2}$/', $this->mesFin)) {
             [$y, $m] = explode('-', $this->mesFin);
             $q->whereYear('grupos.fin', (int) $y)->whereMonth('grupos.fin', (int) $m);
+        }
+
+        if ($fechaFin) {
+            $q->whereDate('grupos.fin', $fechaFin);
         }
 
         match ($this->semaforo) {

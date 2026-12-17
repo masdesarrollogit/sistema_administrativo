@@ -57,7 +57,7 @@
 
         {{-- Filtros --}}
         <div class="bg-white rounded-xl shadow-sm p-4 mb-4 border border-gray-200">
-            <div class="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
+            <div class="grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
                 <div>
                     <label class="block text-xs font-medium text-gray-600 mb-1">Vista</label>
                     <select wire:model.live="vista" class="w-full rounded-lg border-gray-300 text-sm">
@@ -72,6 +72,13 @@
                     <label class="block text-xs font-medium text-gray-600 mb-1">Buscar</label>
                     <input type="text" wire:model.live.debounce.400ms="search" placeholder="Empresa, CIF, alumno, «241/3», ID FUNDAE…"
                            class="w-full rounded-lg border-gray-300 text-sm">
+                </div>
+                <div>
+                    <label class="block text-xs font-medium text-gray-600 mb-1">Fecha de fin</label>
+                    <div class="flex gap-1">
+                        <input type="date" wire:model.live="fechaFin" class="w-full rounded-lg border-gray-300 text-sm">
+                        <button type="button" wire:click="finHoy" class="px-2 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 text-xs font-medium hover:bg-indigo-100" title="Grupos que terminan hoy">Hoy</button>
+                    </div>
                 </div>
                 <div>
                     <label class="block text-xs font-medium text-gray-600 mb-1">Mes de fin</label>
@@ -314,28 +321,28 @@
                                                 <div class="font-medium text-gray-900">{{ $p['nombre'] ?: '—' }}</div>
                                                 <input type="text" wire:model.blur="participantes.{{ $pid }}.nif" @disabled($bloqueado) class="{{ $input }} font-mono mt-1 {{ $rojo('nif') }}">
                                             </td>
-                                            <td class="px-2 py-2">
-                                                <select wire:model="participantes.{{ $pid }}.tipo_documento" @disabled($bloqueado) class="{{ $input }}">
+                                            <td class="px-2 py-2 min-w-[6.5rem]">
+                                                <select wire:model="participantes.{{ $pid }}.tipo_documento" @disabled($bloqueado) class="{{ $input }} min-w-[7.5rem]">
                                                     <option value="10">NIF</option><option value="60">NIE</option><option value="20">Pasaporte</option>
                                                 </select>
                                             </td>
                                             <td class="px-2 py-2 min-w-[13rem]"><input type="email" wire:model.blur="participantes.{{ $pid }}.email" @disabled($bloqueado) class="{{ $input }} {{ $rojo('email') }}" title="{{ $e['email'] ?? '' }}"></td>
                                             <td class="px-2 py-2 min-w-[7rem]"><input type="text" wire:model.blur="participantes.{{ $pid }}.telefono" @disabled($bloqueado) class="{{ $input }} {{ $rojo('telefono') }}" title="{{ $e['telefono'] ?? '' }}"></td>
-                                            <td class="px-2 py-2">
-                                                <select wire:model="participantes.{{ $pid }}.categoria_profesional" @disabled($bloqueado) class="{{ $input }} {{ $rojo('categoria_profesional') }}">
+                                            <td class="px-2 py-2 min-w-[13rem]">
+                                                <select wire:model="participantes.{{ $pid }}.categoria_profesional" @disabled($bloqueado) class="{{ $input }} min-w-[14rem] {{ $rojo('categoria_profesional') }}">
                                                     <option value="">—</option>
                                                     @foreach($categorias as $k => $v)<option value="{{ $k }}">{{ $k }} · {{ $v }}</option>@endforeach
                                                 </select>
                                             </td>
-                                            <td class="px-2 py-2">
-                                                <select wire:model="participantes.{{ $pid }}.nivel_estudios" @disabled($bloqueado) class="{{ $input }} {{ $rojo('nivel_estudios') }}">
+                                            <td class="px-2 py-2 min-w-[13rem]">
+                                                <select wire:model="participantes.{{ $pid }}.nivel_estudios" @disabled($bloqueado) class="{{ $input }} min-w-[14rem] {{ $rojo('nivel_estudios') }}">
                                                     <option value="">—</option>
                                                     @foreach($niveles as $k => $v)<option value="{{ $k }}">{{ $k }} · {{ $v }}</option>@endforeach
                                                 </select>
                                             </td>
-                                            <td class="px-2 py-2">
-                                                <select wire:model="participantes.{{ $pid }}.diploma" @disabled($bloqueado) class="{{ $input }}">
-                                                    <option value="S">S</option><option value="N">N</option>
+                                            <td class="px-2 py-2 min-w-[5rem]">
+                                                <select wire:model="participantes.{{ $pid }}.diploma" @disabled($bloqueado) class="{{ $input }} min-w-[5.5rem]">
+                                                    <option value="S">Sí</option><option value="N">No</option>
                                                 </select>
                                             </td>
                                             <td class="px-2 py-2 whitespace-nowrap">
@@ -353,7 +360,7 @@
                                 </tbody>
                             </table>
                         </div>
-                        <p class="text-[11px] text-gray-400 mt-1">Diploma propuesto «S» si el alumno aprobó en Moodle. Los datos que faltan se completan aquí o en la ficha del alumno (y «Rehacer borrador»).</p>
+                        <p class="text-[11px] text-gray-400 mt-1">Diploma «Sí» solo si el alumno aprobó en Moodle (nota ≥ 50 y cuestionario final); el resto sale «No». El tipo de documento se detecta solo: NIF (8 números + letra) o NIE (X/Y/Z + 7 números + letra). Los datos que faltan se completan aquí o en la ficha del alumno (y «Rehacer borrador»).</p>
                     </section>
 
                     {{-- Costes (mismo orden que la pantalla de FUNDAE) --}}
