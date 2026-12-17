@@ -60,17 +60,6 @@
                         class="px-4 py-2 bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 text-sm font-medium rounded-lg shadow-sm">
                     ⬇ Excel
                 </button>
-                @if($urlPdf)
-                    <a href="{{ $urlPdf }}" target="_blank"
-                       class="px-4 py-2 bg-white border border-rose-300 hover:bg-rose-50 text-rose-700 text-sm font-medium rounded-lg shadow-sm">
-                        ⬇ PDF para el cliente
-                    </a>
-                @else
-                    <span class="px-4 py-2 bg-gray-100 border border-gray-200 text-gray-400 text-sm font-medium rounded-lg cursor-not-allowed"
-                          title="Filtra una empresa para descargar su informe en PDF">
-                        ⬇ PDF para el cliente
-                    </span>
-                @endif
                 <button wire:click="actualizarAhora" wire:loading.attr="disabled"
                         class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-lg shadow-sm disabled:opacity-50"
                         title="{{ $empresa !== '' && $empresa !== '__sin__' && ! str_starts_with($empresa, 'n:') ? 'Actualiza solo la empresa filtrada' : 'Actualiza todas las matrículas del año (puede tardar varios minutos)' }}">
@@ -149,6 +138,52 @@
                                   wire:key="cursos-{{ $anio }}-{{ $empresa }}" />
             </div>
         </div>
+
+        {{-- Informe PDF para el cliente --}}
+        @if($pdfEmpresa)
+            <div class="mb-4 rounded-xl border border-rose-200 bg-gradient-to-r from-rose-50 to-white p-5 shadow-sm">
+                <div class="flex flex-col md:flex-row md:items-center gap-4">
+                    <div class="flex items-start gap-4 flex-1 min-w-0">
+                        <div class="shrink-0 w-12 h-12 rounded-lg bg-rose-600 text-white flex items-center justify-center text-xs font-bold tracking-wide shadow">PDF</div>
+                        <div class="min-w-0">
+                            <p class="text-xs font-semibold uppercase tracking-wide text-rose-700">Informe para el cliente · {{ $anio }}</p>
+                            <p class="text-lg font-semibold text-gray-900 truncate">{{ $pdfEmpresa['nombre'] }}
+                                @if($pdfEmpresa['cif'])<span class="text-sm font-normal text-gray-500 font-mono">· {{ $pdfEmpresa['cif'] }}</span>@endif
+                            </p>
+                            @if($pdfEmpresa['cursos'])
+                                <p class="text-sm text-gray-700 mt-1">
+                                    Un único PDF con <strong>{{ $pdfEmpresa['alumnos'] }} {{ $pdfEmpresa['alumnos'] === 1 ? 'alumno' : 'alumnos' }}</strong>
+                                    @if($pdfEmpresa['cursos'] !== $pdfEmpresa['alumnos'])<span class="text-gray-500">({{ $pdfEmpresa['cursos'] }} cursos)</span>@endif
+                                </p>
+                                <div class="flex flex-wrap gap-2 mt-2 text-xs">
+                                    <span class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">{{ $pdfEmpresa['en_curso'] }} en curso</span>
+                                    <span class="px-2 py-0.5 rounded-full bg-gray-100 text-gray-700">{{ $pdfEmpresa['finalizados'] }} finalizados</span>
+                                    <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">✓ {{ $pdfEmpresa['aprobados'] }} aprobados</span>
+                                    <span class="px-2 py-0.5 rounded-full bg-red-100 text-red-700">✗ {{ $pdfEmpresa['no_aprobados'] }} no aprobados</span>
+                                </div>
+                                @if($pdfEmpresa['fuera'])
+                                    <p class="text-[11px] text-gray-500 mt-2">{{ $pdfEmpresa['fuera'] }} de Aulasystem o sin datos de Moodle no entran en el PDF (no hay progreso que enseñar).</p>
+                                @endif
+                            @else
+                                <p class="text-sm text-gray-600 mt-1">Esta empresa no tiene alumnos con datos de Moodle en {{ $anio }}: no hay PDF que generar.</p>
+                            @endif
+                        </div>
+                    </div>
+                    @if($pdfEmpresa['cursos'])
+                        <a href="{{ $urlPdf }}" target="_blank"
+                           class="shrink-0 inline-flex items-center justify-center gap-2 px-5 py-3 bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold rounded-lg shadow">
+                            ⬇ Descargar PDF de {{ $pdfEmpresa['alumnos'] === 1 ? 'su alumno' : 'los '.$pdfEmpresa['alumnos'].' alumnos' }}
+                        </a>
+                    @endif
+                </div>
+                <p class="text-[11px] text-gray-500 mt-3">¿Solo un alumno? Usa el botón <strong>⬇ PDF</strong> de su fila en la tabla.</p>
+            </div>
+        @else
+            <div class="mb-4 rounded-xl border border-dashed border-gray-300 bg-white p-4 flex items-center gap-3 text-sm text-gray-600">
+                <span class="shrink-0 w-9 h-9 rounded-lg bg-rose-100 text-rose-700 flex items-center justify-center text-[10px] font-bold">PDF</span>
+                <p><strong class="text-gray-800">Informe en PDF para el cliente:</strong> elige una empresa en el filtro <em>Empresa</em> y aparecerá aquí el botón para descargar el informe de todos sus alumnos. Para un solo alumno, usa el botón <strong>⬇ PDF</strong> de su fila.</p>
+            </div>
+        @endif
 
         {{-- Tabla --}}
         <div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-x-auto">

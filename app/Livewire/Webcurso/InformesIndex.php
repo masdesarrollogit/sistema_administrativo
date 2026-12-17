@@ -202,6 +202,33 @@ class InformesIndex extends Component
         return ($this->empresa !== '' && $this->empresa !== '__sin__') ? $this->empresa : null;
     }
 
+    /**
+     * Qué lleva el PDF de la empresa filtrada (mismas reglas que InformesPdfController::empresa),
+     * para enseñarlo en la tarjeta de descarga antes de pulsar.
+     */
+    protected function resumenPdfEmpresa(string $empresa): array
+    {
+        $todas = Informe::query()->delAnio((int) $this->anio)->deEmpresa($empresa);
+        $filas = (clone $todas)->where('plataforma', Informe::PLATAFORMA_MOODLE)->whereNull('aviso_moodle')
+            ->whereIn('estado', [Informe::ESTADO_EN_CURSO, Informe::ESTADO_FINALIZADO, Informe::ESTADO_PENDIENTE])
+            ->get(['email', 'nombre', 'apellidos', 'nif', 'estado', 'resultado', 'empresa_nombre', 'empresa_cif']);
+        $primera = $filas->first() ?? (clone $todas)->first(['empresa_nombre', 'empresa_cif']);
+        $finalizados = $filas->where('estado', Informe::ESTADO_FINALIZADO);
+
+        return [
+            'nombre' => $primera?->empresa_nombre ?: (str_starts_with($empresa, 'n:') ? substr($empresa, 2) : $empresa),
+            'cif' => $primera?->empresa_cif,
+            'alumnos' => $filas->map(fn ($f) => mb_strtolower($f->email ?: $f->nif ?: trim("{$f->nombre} {$f->apellidos}")))->unique()->count(),
+            'cursos' => $filas->count(),
+            'en_curso' => $filas->whereIn('estado', [Informe::ESTADO_EN_CURSO, Informe::ESTADO_PENDIENTE])->count(),
+            'finalizados' => $finalizados->count(),
+            'aprobados' => $finalizados->where('resultado', Informe::RESULTADO_APROBADO)->count(),
+            'no_aprobados' => $finalizados->where('resultado', Informe::RESULTADO_NO_APROBADO)->count(),
+            // Aulasystem y los que no están en Moodle no salen en el PDF (no hay progreso que enseñar)
+            'fuera' => (clone $todas)->where(fn ($w) => $w->where('plataforma', '!=', Informe::PLATAFORMA_MOODLE)->orWhereNotNull('aviso_moodle'))->count(),
+        ];
+    }
+
     // ─── Descargas ───
 
     public function exportar()
@@ -336,6 +363,7 @@ class InformesIndex extends Component
             'ultimaSync' => Informe::ultimaActualizacion(),
             'syncActiva' => (bool) config('informes_moodle.enabled'),
             'urlPdf' => $empresaPdf ? route('webcurso.informes.pdf', ['empresa' => $empresaPdf, 'anio' => $this->anio]) : null,
+            'pdfEmpresa' => $empresaPdf ? $this->resumenPdfEmpresa($empresaPdf) : null,
             'filaNotas' => $this->mostrarNotas && $this->notasId ? Informe::find($this->notasId) : null,
         ])->layout('layouts.app', ['title' => 'Informes']);
     }
