@@ -465,17 +465,24 @@ class InformeCruceGrupos
     protected function elegir(array $claves, array $cursos, array $version, ?string $codigo = null): ?string
     {
         $validas = [];
+        $yaContado = false;
         foreach ($claves as $clave) {
             $m = $this->matriculas[$clave];
             if ($codigo && isset($this->localizados[$codigo][$m->moodle_user_id])) {
-                return $clave;   // ya contado en este grupo
+                // Ya contado en este grupo: vale la matrícula que lo contó, no otra suya (otro curso, otro año)
+                if (($this->asignado[$clave]['codigo'] ?? null) === $codigo) {
+                    return $clave;
+                }
+                $yaContado = true;
+
+                continue;
             }
             if (in_array((int) $m->moodle_course_id, $cursos, true) && $this->libre($clave, $version)) {
                 $validas[] = $clave;
             }
         }
 
-        return count($validas) === 1 ? $validas[0] : null;
+        return ! $yaContado && count($validas) === 1 ? $validas[0] : null;
     }
 
     protected function porNombre(string $denominacion, array $cursos, array $version): ?string

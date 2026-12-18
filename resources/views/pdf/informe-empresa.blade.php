@@ -54,7 +54,7 @@
         <table class="datos">
             <thead>
                 <tr>
-                    <th>Alumno</th><th>Curso</th><th>Fechas</th><th>Progreso</th><th>Nota actual</th><th>Cuestionario final</th><th>Último acceso</th>
+                    <th>Alumno</th><th>Curso</th><th>Tipo</th><th>Acción/grupo</th><th>Fechas</th><th>Progreso</th><th>Nota actual</th><th>Cuestionario final</th><th>Último acceso</th>
                 </tr>
             </thead>
             <tbody>
@@ -62,6 +62,8 @@
                     <tr>
                         <td>{{ $f->nombre_completo }}</td>
                         <td>{{ $f->curso_nombre }}</td>
+                        <td>{{ $f->modalidad_label ?? '—' }}</td>
+                        <td>{{ $f->codigo_grupo ?? '—' }}</td>
                         <td>{{ $f->fecha_inicio?->format('d/m/Y') }} – {{ $f->fecha_fin?->format('d/m/Y') }}</td>
                         <td>
                             @if($f->estado === 'pendiente_inicio')
@@ -88,7 +90,7 @@
         <table class="datos">
             <thead>
                 <tr>
-                    <th>Alumno</th><th>Curso</th><th>Fechas</th><th>Nota final</th><th>Cuestionario final</th><th>Resultado</th>
+                    <th>Alumno</th><th>Curso</th><th>Tipo</th><th>Acción/grupo</th><th>Fechas</th><th>Nota final</th><th>Cuestionario final</th><th>Resultado</th>
                 </tr>
             </thead>
             <tbody>
@@ -96,6 +98,8 @@
                     <tr>
                         <td>{{ $f->nombre_completo }}</td>
                         <td>{{ $f->curso_nombre }}</td>
+                        <td>{{ $f->modalidad_label ?? '—' }}</td>
+                        <td>{{ $f->codigo_grupo ?? '—' }}</td>
                         <td>{{ $f->fecha_inicio?->format('d/m/Y') }} – {{ $f->fecha_fin?->format('d/m/Y') }}</td>
                         <td>{{ $f->nota_total !== null ? number_format($f->nota_total, 1, ',', '.') . ' / 100' : '—' }}</td>
                         <td>{{ $f->cuestionario_final === null ? '—' : ($f->cuestionario_final ? 'Hecho' : 'No realizado') }}</td>

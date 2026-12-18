@@ -371,6 +371,34 @@ it('muestra autónomos y particulares matriculados en Moodle aunque no tengan ac
         ->and(Informe::pluck('estado')->unique()->all())->toBe([Informe::ESTADO_EN_CURSO]);
 });
 
+it('sin grupo en Moodle ni ficha en Candidatos es autónomo; con un grupo desconocido no se le pone tipo', function () {
+    informesIndice('solo@example.com', 1, 10, [], ['activa' => true]);
+    informesIndice('grupo@example.com', 2, 10, ['999/9'], ['activa' => true]);
+    informesFakeMoodle([]);
+    informesSync();
+
+    expect(Informe::where('moodle_user_id', 1)->value('modalidad'))->toBe('autonomo')
+        ->and(Informe::where('moodle_user_id', 2)->value('modalidad'))->toBeNull();
+});
+
+it('un curso antiguo del alumno no hereda el grupo FUNDAE de su curso actual (caso producción)', function () {
+    \App\Models\AccionFormativa::factory()->create(['numero_accion' => 272, 'denominacion' => 'Claude desde cero 40h m']);
+    informesGrupoFundae('272', '3', 'B27200003', '2026-10-03', '2026-12-15');
+    \App\Models\ParticipanteBonificado::create(['nif_participante' => '55555555B', 'nombre' => 'ALBERT TRES', 'id_codigo_grupo' => '(1) 272/3']);
+    Alumno::factory()->create(['nif' => '55555555B', 'email' => 'albert@example.com']);
+    // Primero en el índice, el curso de 2024 sin grupo en Moodle
+    informesIndice('albert@example.com', 1, 322, [], ['nombre' => 'Albert', 'apellidos' => 'Tres', 'curso_fullname' => '65 aplicaciones de ChatGPT',
+        'activa' => false, 'matricula_inicio' => '2024-10-24', 'matricula_fin' => '2024-12-30', 'ultimo_acceso' => '2024-12-16']);
+    informesIndice('albert@example.com', 1, 607, ['272/3'], ['nombre' => 'Albert', 'apellidos' => 'Tres', 'curso_fullname' => 'Claude desde cero',
+        'activa' => false, 'matricula_inicio' => '2026-10-03', 'matricula_fin' => '2026-12-15', 'ultimo_acceso' => '2026-10-27']);
+    informesFakeMoodle([]);
+    informesSync();
+
+    expect(Informe::where('moodle_course_id', 607)->value('codigo_grupo'))->toBe('272/3')
+        ->and(Informe::where('moodle_course_id', 322)->exists())->toBeFalse()   // es de 2024: no sale en 2026
+        ->and(Informe::whereNotNull('aviso_moodle')->count())->toBe(0);
+});
+
 it('si el alumno repite aula con dos grupos, usa el más reciente ya empezado', function () {
     informesGrupoFundae('800', '1', 'B80000001', '2026-02-01', '2026-03-01');
     informesGrupoFundae('800', '2', 'B80000001', '2026-12-01', '2026-12-31');

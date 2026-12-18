@@ -559,6 +559,11 @@ class InformeAlumnosSincronizador
             }
         }
 
+        // Ni en Candidatos ni en un grupo FUNDAE, y sin grupo en Moodle: en WebCurso eso es un autónomo
+        if (! $fila['modalidad'] && ! $grupos) {
+            $fila['modalidad'] = 'autonomo';
+        }
+
         // Sin fechas en el Panel ni en FUNDAE: las de la propia matrícula en Moodle. Sin fecha de fin
         // no se usan, porque parecería en curso para siempre.
         if (! $fila['fechas_origen'] && $m->matricula_inicio && $m->matricula_fin) {

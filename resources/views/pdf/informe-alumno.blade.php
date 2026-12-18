@@ -52,6 +52,8 @@
                     Del {{ $c->fecha_inicio->format('d/m/Y') }} al {{ $c->fecha_fin?->format('d/m/Y') ?? '—' }} ·
                 @endif
                 {{ $c->estado_label }}
+                @if($c->modalidad_label) · {{ $c->modalidad_label }}@endif
+                @if($c->codigo_grupo) · Acción/grupo {{ $c->codigo_grupo }}@endif
             </div>
 
             <table class="datos">

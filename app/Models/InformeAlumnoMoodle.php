@@ -58,6 +58,7 @@ class InformeAlumnoMoodle extends Model
         'externo' => 'FUNDAE ext.',
         'fundae' => 'FUNDAE imp.',
         'autonomo' => 'Autónomo',
+        'regalo' => 'Regalo',
         'particular' => 'Particular',
     ];
 

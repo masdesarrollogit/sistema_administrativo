@@ -15,6 +15,7 @@
         'externo'    => 'bg-violet-100 text-violet-700 border border-violet-200',
         'fundae'     => 'bg-emerald-100 text-emerald-700',
         'autonomo'   => 'bg-amber-100 text-amber-700',
+        'regalo'     => 'bg-pink-100 text-pink-700',
         'particular' => 'bg-sky-100 text-sky-700',
     ];
     $kpiCards = [
@@ -269,6 +270,7 @@
                         <th class="px-4 py-3">Alumno</th>
                         <th class="px-4 py-3">Empresa</th>
                         <th class="px-4 py-3">Curso</th>
+                        <th class="px-4 py-3">Tipo · Acción/grupo</th>
                         <th class="px-4 py-3">Fechas</th>
                         <th class="px-4 py-3">Estado</th>
                         <th class="px-4 py-3">Progreso</th>
@@ -302,16 +304,20 @@
                                         <span class="px-2 py-0.5 rounded text-[11px] font-semibold bg-orange-100 text-orange-800 border border-orange-300"
                                               title="Plataforma secundaria www.plataformateleformacion.com: sin API, el progreso hay que consultarlo allí">Aulasystem</span>
                                     @endif
-                                    @if($f->modalidad)
-                                        <span class="px-2 py-0.5 rounded text-[11px] font-medium {{ $estiloModalidad[$f->modalidad] ?? 'bg-gray-100 text-gray-600' }}">{{ $f->modalidad_label }}</span>
-                                    @endif
-                                    @if($f->codigo_grupo)
-                                        <span class="px-2 py-0.5 rounded text-[11px] bg-indigo-100 text-indigo-700 border border-indigo-200 font-mono font-semibold">{{ $f->codigo_grupo }}</span>
-                                    @endif
                                     @if($f->tutor_nombre)
                                         <span class="text-[11px] text-gray-500">{{ $f->tutor_nombre }}</span>
                                     @endif
                                 </div>
+                            </td>
+                            <td class="px-4 py-3 whitespace-nowrap">
+                                @if($f->modalidad)
+                                    <span class="px-2 py-0.5 rounded text-[11px] font-medium {{ $estiloModalidad[$f->modalidad] ?? 'bg-gray-100 text-gray-600' }}">{{ $f->modalidad_label }}</span>
+                                @endif
+                                @if($f->codigo_grupo)
+                                    <p class="mt-1"><span class="px-2 py-0.5 rounded text-[11px] bg-indigo-100 text-indigo-700 border border-indigo-200 font-mono font-semibold" title="Acción formativa / grupo">{{ $f->codigo_grupo }}</span></p>
+                                @elseif(! $f->modalidad)
+                                    <span class="text-xs text-gray-400">—</span>
+                                @endif
                             </td>
                             <td class="px-4 py-3 text-xs text-gray-600 whitespace-nowrap">
                                 @if($f->fecha_inicio)
@@ -393,7 +399,7 @@
                         </tr>
                     @empty
                         <tr>
-                            <td colspan="10" class="px-6 py-12 text-center text-gray-500">
+                            <td colspan="11" class="px-6 py-12 text-center text-gray-500">
                                 No hay alumnos con estos filtros.
                                 @unless($ultimaSync)
                                     <br><span class="text-xs">Pulsa «Actualizar ahora» o ejecuta <code>informes:sincronizar</code>.</span>
